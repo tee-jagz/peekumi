@@ -363,7 +363,7 @@ export function createWorkflow({
       .catch(() => {})
       .then(async () => {
         data = await api("/api/workflow");
-        inboxData = await api("/api/inbox").catch(() => inboxData);
+        verifyActions.inbox();
         loaded = true;
         const shown = runId();
         if (shown) runDetail = await api("/api/runs/" + shown);
@@ -1787,8 +1787,19 @@ export function createWorkflow({
     inbox() {
       api("/api/inbox")
         .then((res) => {
+          const nextSig = JSON.stringify(res);
+          const prevSig = JSON.stringify(inboxData);
           inboxData = res;
+          if (nextSig === prevSig) return;
+          if (!["tasks", "run"].includes(nav.view().name)) return;
+          const opened = [
+            ...document.querySelectorAll("#tabBody details[open]"),
+          ]
+            .map((d) => d.dataset.key)
+            .filter(Boolean);
           redraw();
+          for (const d of document.querySelectorAll("#tabBody details"))
+            if (opened.includes(d.dataset.key)) d.open = true;
         })
         .catch(() => {});
     },

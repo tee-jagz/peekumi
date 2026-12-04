@@ -205,6 +205,9 @@ try {
       await page
         .getByRole("heading", { name: "Peekumi checks" })
         .waitFor({ timeout: 20000 });
+      await page
+        .getByText("Guard check", { exact: true })
+        .waitFor({ timeout: 20000 });
       const sheetText = await page.locator("#panel").innerText();
       assert.match(sheetText, /Peekumi checks/);
       assert.match(sheetText, /Guard check/);

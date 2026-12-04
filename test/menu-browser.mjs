@@ -196,6 +196,7 @@ try {
       );
       await page.reload();
       await card.waitFor();
+      await page.locator("#liveLine").waitFor({ state: "visible" });
       await openOn(card);
       await menu.waitFor();
       await menu
