@@ -18,6 +18,7 @@ const SHELL = [
   "/nav.js",
   "/fixes.js",
   "/audit.js",
+  "/checks.js",
   "/notify.js",
   "/style.css",
   "/tokens.css",

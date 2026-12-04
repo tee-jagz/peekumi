@@ -50,22 +50,52 @@ Each verification run checks a private `git archive` copy of `head` with no `.gi
 - **Process limits:** Each check has a timeout. When time expires, Peekumi kills the entire process group. Peekumi keeps the last 64 KiB of combined output.
 - **Fail closed:** On macOS Peekumi uses Seatbelt (`/usr/bin/sandbox-exec`). On Linux Peekumi uses bubblewrap (`bwrap`). If the sandbox fails or is unavailable, the run stops with state `blocked`. Peekumi never runs repository code without a sandbox.
 
-## Command line
+## Command line and standalone agent harness (no PWA required)
 
-Run checks directly from a terminal or from an agent:
+Run verification, dependency rules, CRAP scores, or a combined hook gate directly from a terminal or an external coding agent (Claude Code, Antigravity, Codex, Cursor) without running the Peekumi PWA:
 
 ```sh
-peekumi verify --start main --head HEAD
+# Iterative development: snapshots uncommitted edits privately against committed HEAD config
+peekumi verify
+peekumi rules check
+peekumi crap
+peekumi hook
+
+# Explicit commit pair
 peekumi verify --start main --head HEAD --prepare --json
+peekumi rules check --start main --head HEAD --json
 ```
 
-Exit codes:
+When `--head` is omitted (or `--working-tree` is passed), Peekumi snapshots uncommitted edits into its private `state/worktree-objects` store without modifying `.git`, the index, or working files. `.peekumi.json` is still loaded strictly from the committed base commit (`HEAD` or `--start`), never from uncommitted edits.
 
-- `0`: every configured check matched its expected outcome.
-- `1`: one or more checks failed or timed out.
+Exit codes for `peekumi verify` and `peekumi hook`:
+
+- `0`: every configured check matched its expected outcome (and `hook` found zero added rule breaks).
+- `1`: one or more checks failed/timed out, or `hook` / `rules check` found added rule breaks.
 - `2`: verification was blocked (missing config, invalid commits, prepare failure, or sandbox error).
 
-When an agent runs `peekumi verify` itself, Peekumi still runs its own verification when the agent reports.
+### Stdio MCP server (`peekumi mcp`)
+
+Register `peekumi mcp` in Claude Code, Antigravity, or Codex so agents can call Peekumi's verification layer directly in chat:
+
+```sh
+claude mcp add peekumi -- peekumi mcp /path/to/repo
+```
+
+Exposed tools:
+- `verify_changes`: run OS-sandboxed checks against uncommitted working-tree edits or `start..head` using trusted committed `.peekumi.json`.
+- `check_rules`: evaluate static dependency rules and blind spots on uncommitted edits or `start..head`.
+- `propose_rule` / `propose_check`: validate and trial a candidate rule or check against the real code graph and persist it as a pending proposal (never mutates `.peekumi.json`).
+- `list_proposals`: list pending rule and check proposals awaiting owner confirmation.
+- `crap_scores`: compute before/after CRAP scores from sandboxed coverage.
+- `graph_lookup`: read-only code graph queries (`overview`, `compare`, `relationships`, `search`, `cycles`).
+- `verification_history`: list recent persisted verification receipts.
+
+### Agent `Stop` hook
+
+Run `peekumi hook` as a post-work or `Stop` hook to require sandboxed checks and static dependency rules to pass before an agent finishes a turn.
+
+When an agent runs `peekumi verify` itself, Peekumi still runs its own verification when a Peekumi task agent reports.
 
 ## HTTP API
 

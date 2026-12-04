@@ -23,7 +23,6 @@
 import {
   Actions,
   Button,
-  Code,
   Disclosure,
   EmptyState,
   Group,
@@ -315,9 +314,20 @@ export function createAudit({
           ? Note(r.problem)
           : InlineError({ title: "Refused", text: r.problem })),
       (trial.warnings || []).map((warning) => Note(warning)),
-      (trial.examples || [])
-        .slice(0, 3)
-        .map((b) => Note(Code(`${b.source} → ${b.target} (${b.kind})`))),
+      (trial.examples || []).slice(0, 3).map((b) => {
+        const from = (b.source || "").split("/").pop() || b.source || "";
+        const to = (b.target || "").split("/").pop() || b.target || "";
+        const verb =
+          {
+            calls: "calls",
+            imports: "imports",
+            implements: "implements",
+            inherits: "inherits from",
+          }[b.kind] || "depends on";
+        return Note(
+          `${from === to ? b.source : from} ${verb} ${from === to ? b.target : to}`,
+        );
+      }),
       trial.broke > 3 && Note(`${trial.broke - 3} more breaks`),
       parts.length > 0 && Note(`Also covers: ${parts.map(plainOf).join("; ")}`),
       edit.error && InlineError({ title: "Refused", text: edit.error }),

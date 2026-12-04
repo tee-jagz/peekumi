@@ -5,11 +5,13 @@ mod agent_session;
 mod agents;
 mod ask;
 mod audit;
+mod check_proposals;
 mod conversation;
 mod crap;
 mod engine;
 mod fix_proposals;
 mod graph_brief;
+mod harness;
 mod hash;
 mod index;
 mod lifecycle;
@@ -432,6 +434,7 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/nav.js" => Some(("text/javascript", include_bytes!("../frontend/nav.js"))),
         "/fixes.js" => Some(("text/javascript", include_bytes!("../frontend/fixes.js"))),
         "/audit.js" => Some(("text/javascript", include_bytes!("../frontend/audit.js"))),
+        "/checks.js" => Some(("text/javascript", include_bytes!("../frontend/checks.js"))),
         "/notify.js" => Some(("text/javascript", include_bytes!("../frontend/notify.js"))),
         "/style.css" => Some(("text/css", include_bytes!("../frontend/style.css"))),
         "/tokens.css" => Some(("text/css", include_bytes!("../frontend/tokens.css"))),
@@ -782,6 +785,7 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
             || path.starts_with("/api/runs")
             || path.starts_with("/api/push")
             || path.starts_with("/api/rules/audit")
+            || path.starts_with("/api/checks")
             || path == "/api/fixes/proposal"
             || path.starts_with("/api/comments"))
     {
@@ -970,6 +974,7 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
         || path == "/api/rules/propose"
         || path == "/api/rules/check"
         || path.starts_with("/api/rules/audit")
+        || path.starts_with("/api/checks")
         || path == "/api/references"
         || path == "/api/ask/history"
         || path == "/api/workflow"
@@ -1100,6 +1105,7 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                let trial_head_checks = body["trialHeadChecks"] == true;
                 let acceptance = if let Some(ref rid) = run_id {
                     app.workflow.run(rid).ok().and_then(|r| {
                         let ac = &r["acceptanceCheck"];
@@ -1122,10 +1128,12 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                         state,
                         start,
                         head: head_rev,
+                        working_tree: false,
                         prepare,
                         trigger: "owner".into(),
                         run_id,
                         config_ref,
+                        trial_head_checks,
                         acceptance,
                     })
                 })
@@ -1354,6 +1362,32 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                 Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string(), gzip).await,
             };
         }
+        // Proposed checks (onboarding): instant scan, background proposal and live validation.
+        if path == "/api/checks/propose" {
+            if method != "POST" {
+                return error(StatusCode::METHOD_NOT_ALLOWED, "Use POST", gzip).await;
+            }
+            return match check_proposals::start(app.clone(), body) {
+                Ok(value) => json_response(StatusCode::OK, value, gzip, None).await,
+                Err(e) => error(StatusCode::CONFLICT, &e.to_string(), gzip).await,
+            };
+        }
+        if path == "/api/checks/proposal" {
+            if method != "GET" {
+                return error(StatusCode::METHOD_NOT_ALLOWED, "Use GET", gzip).await;
+            }
+            return match check_proposals::read(&app, &head) {
+                Ok(value) => json_response(StatusCode::OK, value, gzip, None).await,
+                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string(), gzip).await,
+            };
+        }
+        if path == "/api/checks/validate" {
+            if method != "POST" {
+                return error(StatusCode::METHOD_NOT_ALLOWED, "Use POST", gzip).await;
+            }
+            return json_response(StatusCode::OK, check_proposals::validate(&body), gzip, None)
+                .await;
+        }
         if path == "/api/ask" {
             if method != "POST" {
                 return error(StatusCode::METHOD_NOT_ALLOWED, "Use POST for Ask", gzip).await;
@@ -1505,10 +1539,33 @@ fn adopt_former_settings() {
 }
 fn main() -> Result<()> {
     adopt_former_settings();
-    if std::env::args().nth(1).as_deref() == Some("verify") {
-        let mut args: Vec<String> = std::env::args().collect();
-        args.remove(1);
-        verify::cli(args);
+    match std::env::args().nth(1).as_deref() {
+        Some("verify") => {
+            let mut args: Vec<String> = std::env::args().collect();
+            args.remove(1);
+            verify::cli(args);
+        }
+        Some("mcp") => {
+            let mut args: Vec<String> = std::env::args().collect();
+            args.remove(1);
+            harness::mcp_cli(args);
+        }
+        Some("rules") => {
+            let mut args: Vec<String> = std::env::args().collect();
+            args.remove(1);
+            harness::rules_cli(args);
+        }
+        Some("crap") => {
+            let mut args: Vec<String> = std::env::args().collect();
+            args.remove(1);
+            harness::crap_cli(args);
+        }
+        Some("hook") => {
+            let mut args: Vec<String> = std::env::args().collect();
+            args.remove(1);
+            harness::hook_cli(args);
+        }
+        _ => {}
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

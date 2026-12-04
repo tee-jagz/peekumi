@@ -21,6 +21,7 @@ use clap::Parser;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
+    ffi::OsString,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -55,18 +56,21 @@ const MANIFEST_NAMES: &[&str] = &[
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "peekumi verify",
-    about = "Run repository verification checks in a sandbox against one exact commit"
+    about = "Run repository verification checks in a sandbox against one commit or a working-tree snapshot"
 )]
 pub struct VerifyCli {
     /// Repository directory (defaults to the current working directory).
     #[arg(default_value = ".")]
     pub directory: PathBuf,
-    /// Start commit whose `.peekumi.json` defines the checks.
-    #[arg(long, default_value = "HEAD~1")]
-    pub start: String,
-    /// Head commit to archive and check.
-    #[arg(long, default_value = "HEAD")]
-    pub head: String,
+    /// Start commit whose `.peekumi.json` defines the checks (defaults to HEAD when verifying uncommitted edits, else HEAD~1).
+    #[arg(long)]
+    pub start: Option<String>,
+    /// Head commit to archive and check (defaults to working-tree snapshot when dirty, else HEAD).
+    #[arg(long)]
+    pub head: Option<String>,
+    /// Snapshot uncommitted working-tree edits into Peekumi's private object store (never modifies the checkout).
+    #[arg(long)]
+    pub working_tree: bool,
     /// Allow the opt-in prepare phase (with network inside the sandbox) before checks.
     #[arg(long)]
     pub prepare: bool,
@@ -88,15 +92,26 @@ pub struct Request {
     pub state: PathBuf,
     pub start: String,
     pub head: String,
+    pub working_tree: bool,
     pub prepare: bool,
     pub trigger: String,
     pub run_id: Option<String>,
     pub config_ref: Option<String>,
+    pub trial_head_checks: bool,
     pub acceptance: Option<AcceptanceSpec>,
 }
 
-/// Runs read-only Git against `repo` with hooks disabled and returns trimmed UTF-8 stdout.
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+/// Resolved start/head pair, supporting an optional private working-tree snapshot as `head`.
+#[derive(Clone, Debug)]
+pub struct ResolvedTarget {
+    pub start: String,
+    pub head: String,
+    pub head_is_worktree: bool,
+    pub working_tree_paths: Vec<String>,
+}
+
+/// Runs read-only Git against `repo` with optional alternate-object `env` and hooks disabled.
+fn git_env(repo: &Path, env: &[(OsString, OsString)], args: &[&str]) -> Result<String> {
     let mut full = vec![
         "--no-optional-locks",
         "--literal-pathspecs",
@@ -106,17 +121,23 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     ];
     full.push(repo.to_str().context("Non-UTF-8 repository path")?);
     full.extend_from_slice(args);
-    let out = crate::process::run("git", &full, None, vec![])?;
+    let out = crate::process::run_env("git", &full, None, vec![], Duration::from_secs(60), env)?;
     Ok(String::from_utf8(out)?.trim().to_string())
 }
 
-fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
+/// Runs read-only Git against `repo` with hooks disabled and returns trimmed UTF-8 stdout.
+fn git(repo: &Path, args: &[&str]) -> Result<String> {
+    git_env(repo, &[], args)
+}
+
+fn resolve_commit_env(repo: &Path, env: &[(OsString, OsString)], rev: &str) -> Result<String> {
     ensure!(
         !rev.is_empty() && rev.len() < 256 && !rev.starts_with('-'),
         "Invalid revision"
     );
-    git(
+    git_env(
         repo,
+        env,
         &[
             "rev-parse",
             "--verify",
@@ -126,21 +147,76 @@ fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
     )
 }
 
+fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
+    resolve_commit_env(repo, &[], rev)
+}
+
+/// Resolves a `(start, head)` comparison pair.
+///
+/// `start` always resolves strictly from committed Git objects in `repo`. When `working_tree` is
+/// requested (or `head` is `None` / `"working-tree"`), uncommitted edits are snapshotted into
+/// Peekumi's private `state/worktree-objects` store without touching `.git`, the index, or files.
+pub fn resolve_target(
+    repo: &Path,
+    state: &Path,
+    start: Option<&str>,
+    head: Option<&str>,
+    working_tree: bool,
+) -> Result<ResolvedTarget> {
+    let use_worktree = working_tree || head == Some("working-tree");
+    if use_worktree {
+        std::fs::create_dir_all(state)?;
+        if let Some((snap, paths)) = crate::worktree::snapshot(repo, state)? {
+            let start_sha = resolve_commit(repo, start.unwrap_or("HEAD"))?;
+            return Ok(ResolvedTarget {
+                start: start_sha,
+                head: snap,
+                head_is_worktree: true,
+                working_tree_paths: paths,
+            });
+        }
+    }
+    let head_rev = match head {
+        Some(h) if !h.is_empty() && h != "working-tree" => h,
+        _ => "HEAD",
+    };
+    let head_sha = resolve_commit(repo, head_rev)?;
+    let start_sha = match start.filter(|s| !s.is_empty()) {
+        Some(s) => resolve_commit(repo, s)?,
+        None => resolve_commit(repo, "HEAD~1").unwrap_or_else(|_| head_sha.clone()),
+    };
+    Ok(ResolvedTarget {
+        start: start_sha,
+        head: head_sha,
+        head_is_worktree: false,
+        working_tree_paths: Vec::new(),
+    })
+}
+
 /// Returns true when `ancestor` is an ancestor of (or equal to) `descendant`.
 /// Fails closed on any Git error instead of returning false.
-fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = Command::new("git")
-        .args([
-            "--no-optional-locks",
-            "--literal-pathspecs",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-        ])
-        .arg(repo)
-        .args(["merge-base", "--is-ancestor", ancestor, descendant])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+fn is_ancestor_env(
+    repo: &Path,
+    env: &[(OsString, OsString)],
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool> {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-C",
+    ])
+    .arg(repo)
+    .args(["merge-base", "--is-ancestor", ancestor, descendant])
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let status = cmd
         .status()
         .context("Cannot run git merge-base --is-ancestor")?;
     match status.code() {
@@ -148,6 +224,10 @@ fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
         Some(1) => Ok(false),
         other => anyhow::bail!("git merge-base --is-ancestor failed with status {other:?}"),
     }
+}
+
+fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    is_ancestor_env(repo, &[], ancestor, descendant)
 }
 
 /// Resolves trusted base tips for `configRef` allowlisting (checked-out HEAD and main/master).
@@ -182,7 +262,12 @@ fn load_config_at(repo: &Path, commit: &str) -> Result<Option<(String, Option<Ch
 }
 
 /// Materializes `head` into `dest` using `git archive`, producing a clean copy with no `.git`.
-fn archive_commit(repo: &Path, head: &str, dest: &Path) -> Result<()> {
+fn archive_commit_env(
+    repo: &Path,
+    env: &[(OsString, OsString)],
+    head: &str,
+    dest: &Path,
+) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     let mut git_cmd = Command::new("git");
     git_cmd
@@ -197,6 +282,9 @@ fn archive_commit(repo: &Path, head: &str, dest: &Path) -> Result<()> {
         .args(["archive", "--format=tar", head])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in env {
+        git_cmd.env(k, v);
+    }
     let mut archiver = git_cmd.spawn().context("Cannot run git archive")?;
     let archive_out = archiver
         .stdout
@@ -227,6 +315,10 @@ fn archive_commit(repo: &Path, head: &str, dest: &Path) -> Result<()> {
         "Archive unexpectedly contains .git"
     );
     Ok(())
+}
+
+fn archive_commit(repo: &Path, head: &str, dest: &Path) -> Result<()> {
+    archive_commit_env(repo, &[], head, dest)
 }
 
 /// RAII cleanup for the temporary sandbox working directory.
@@ -939,8 +1031,13 @@ fn safe_overlay_path(rel: &str) -> bool {
 }
 
 /// Parses `git diff -M --name-status -z start head` so renames match BOTH sides and deletions stay visible.
-fn collect_diff(repo: &Path, start: &str, head: &str) -> Result<DiffSummary> {
-    let raw_bytes = crate::process::run(
+fn collect_diff(
+    repo: &Path,
+    env: &[(OsString, OsString)],
+    start: &str,
+    head: &str,
+) -> Result<DiffSummary> {
+    let raw_bytes = crate::process::run_env(
         "git",
         &[
             "--no-optional-locks",
@@ -959,6 +1056,8 @@ fn collect_diff(repo: &Path, start: &str, head: &str) -> Result<DiffSummary> {
         ],
         None,
         vec![],
+        Duration::from_secs(60),
+        env,
     )?;
     let raw = String::from_utf8(raw_bytes)?;
     let tokens: Vec<&str> = raw.split('\0').filter(|s| !s.is_empty()).collect();
@@ -1000,8 +1099,9 @@ fn collect_diff(repo: &Path, start: &str, head: &str) -> Result<DiffSummary> {
     for p in &present_in_head {
         if p.ends_with(".rs")
             && crate::review::sensitive_kind(p) != Some("tests")
-            && let Ok(patch) = git(
+            && let Ok(patch) = git_env(
                 repo,
+                env,
                 &[
                     "diff",
                     "--no-color",
@@ -1111,6 +1211,7 @@ pub fn approval_snapshot(state: &Path, start: &str, head: &str) -> Value {
         "reason": run["reason"],
         "configCommit": run["configCommit"],
         "configRef": run["configRef"],
+        "configSource": run["configSource"],
         "configChanged": run["configChanged"],
         "acceptanceResult": run["acceptanceResult"],
         "finishedAt": run["finishedAt"],
@@ -1240,7 +1341,14 @@ pub fn start_background(req: Request) -> Result<Value> {
         "state": "running",
         "summary": "Running checks in sandbox",
         "reason": Value::Null,
-        "configCommit": start,
+        "configCommit": if req.trial_head_checks { &head } else { &start },
+        "configSource": if req.trial_head_checks {
+            "trial-head"
+        } else if req.config_ref.is_some() {
+            "config-ref"
+        } else {
+            "start"
+        },
         "checks": [],
         "startedAt": started_at,
         "finishedAt": Value::Null,
@@ -1272,8 +1380,20 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             return Ok(rec);
         }
     };
-    let start = match resolve_commit(&repo, &req.start) {
-        Ok(s) => s,
+    let state = {
+        let _ = std::fs::create_dir_all(&req.state);
+        req.state
+            .canonicalize()
+            .unwrap_or_else(|_| req.state.clone())
+    };
+    let resolved = match resolve_target(
+        &repo,
+        &state,
+        (!req.start.is_empty()).then_some(req.start.as_str()),
+        (!req.head.is_empty()).then_some(req.head.as_str()),
+        req.working_tree,
+    ) {
+        Ok(t) => t,
         Err(e) => {
             let rec = blocked_record(
                 id,
@@ -1282,32 +1402,21 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
                 &req.head,
                 req,
                 started_at,
-                format!("Cannot resolve start commit: {e}"),
+                format!("Cannot resolve revisions: {e}"),
             );
-            let _ = save_record(&req.state, id, &rec);
+            let _ = save_record(&state, id, &rec);
             return Ok(rec);
         }
     };
-    let head = match resolve_commit(&repo, &req.head) {
-        Ok(h) => h,
-        Err(e) => {
-            let rec = blocked_record(
-                id,
-                &repo,
-                &start,
-                &req.head,
-                req,
-                started_at,
-                format!("Cannot resolve head commit: {e}"),
-            );
-            let _ = save_record(&req.state, id, &rec);
-            return Ok(rec);
-        }
+    let start = resolved.start;
+    let head = resolved.head;
+    let head_is_worktree = resolved.head_is_worktree;
+    let working_tree_paths = resolved.working_tree_paths;
+    let head_env = if head_is_worktree {
+        crate::worktree::read_env(&state)
+    } else {
+        vec![]
     };
-    let state = req
-        .state
-        .canonicalize()
-        .unwrap_or_else(|_| req.state.clone());
 
     // Fail closed if host sandbox is unavailable.
     if let Err(e) = check_sandbox_available() {
@@ -1324,9 +1433,31 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         return Ok(rec);
     }
 
-    // Read checks from START commit by default, or from an explicit owner-chosen trusted ref
-    // (never from the unreviewed head commit when head differs from start).
-    let (config_commit, config_label) = if let Some(ref cfg_ref) = req.config_ref {
+    // Read checks from START commit by default, from an explicit owner-chosen trusted ref,
+    // or from HEAD only when the owner explicitly requests a sandboxed trial run of new/edited
+    // checks (`trial_head_checks`, tagged with `configSource: "trial-head"`).
+    // Never load `.peekumi.json` from an uncommitted working-tree snapshot.
+    let (config_commit, config_label, config_source) = if req.trial_head_checks {
+        if req.trigger != "owner" || req.config_ref.is_some() || head_is_worktree {
+            let rec = blocked_record(
+                id,
+                &repo,
+                &start,
+                &head,
+                req,
+                started_at,
+                "Trial runs of head checks require a committed head and an explicit owner action without configRef"
+                    .into(),
+            );
+            let _ = save_record(&state, id, &rec);
+            return Ok(rec);
+        }
+        (
+            head.clone(),
+            format!("trial checks at {}", &head[..7]),
+            "trial-head",
+        )
+    } else if let Some(ref cfg_ref) = req.config_ref {
         let resolved = match resolve_commit(&repo, cfg_ref) {
             Ok(c) => c,
             Err(e) => {
@@ -1345,8 +1476,9 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         };
         let in_unreviewed = (|| -> Result<bool> {
             let anc_of_start = is_ancestor(&repo, &resolved, &start)?;
-            let anc_of_head = is_ancestor(&repo, &resolved, &head)?;
-            let desc_of_head = head != start && is_ancestor(&repo, &head, &resolved)?;
+            let anc_of_head = is_ancestor_env(&repo, &head_env, &resolved, &head)?;
+            let desc_of_head =
+                head != start && is_ancestor_env(&repo, &head_env, &head, &resolved)?;
             if (anc_of_head && !anc_of_start) || desc_of_head {
                 return Ok(true);
             }
@@ -1389,9 +1521,17 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             }
             Ok(false) => {}
         }
-        (resolved.clone(), format!("{cfg_ref} ({})", &resolved[..7]))
+        (
+            resolved.clone(),
+            format!("{cfg_ref} ({})", &resolved[..7]),
+            "config-ref",
+        )
     } else {
-        (start.clone(), format!("start commit {}", &start[..7]))
+        (
+            start.clone(),
+            format!("start commit {}", &start[..7]),
+            "start",
+        )
     };
     let (config_file, config) = match load_config_at(&repo, &config_commit) {
         Ok(Some((file, Some(cfg)))) => (file, cfg),
@@ -1461,7 +1601,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         }
     };
 
-    let diff = match collect_diff(&repo, &start, &head) {
+    let diff = match collect_diff(&repo, &head_env, &start, &head) {
         Ok(d) => d,
         Err(e) => {
             let rec = blocked_record(
@@ -1482,6 +1622,17 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         }
     };
     let changed_files = diff.all_paths.clone();
+    let mut tamper_tests = Vec::new();
+    let mut tamper_ci = Vec::new();
+    let mut tamper_config = Vec::new();
+    for p in &changed_files {
+        match crate::review::sensitive_kind(p) {
+            Some("tests") => tamper_tests.push(p.clone()),
+            Some("ci") => tamper_ci.push(p.clone()),
+            Some("config") => tamper_config.push(p.clone()),
+            _ => {}
+        }
+    }
     let config_changed = changed_files
         .iter()
         .any(|p| crate::rules::CONFIG_FILES.contains(&p.as_str()));
@@ -1508,7 +1659,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
     let home_canon = home.canonicalize()?;
     let tmp_canon = tmp.canonicalize()?;
 
-    if let Err(e) = archive_commit(&repo, &head, &src_canon) {
+    if let Err(e) = archive_commit_env(&repo, &head_env, &head, &src_canon) {
         let rec = blocked_record(
             id,
             &repo,
@@ -1523,6 +1674,13 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
     }
 
     let mut notes = Vec::new();
+    if head_is_worktree {
+        notes.push(format!(
+            "Verified uncommitted working-tree snapshot ({} changed file{}); checks loaded from committed {config_label}.",
+            working_tree_paths.len(),
+            if working_tree_paths.len() == 1 { "" } else { "s" }
+        ));
+    }
     if let Some(ref cfg_ref) = req.config_ref
         && config_commit != start
     {
@@ -1597,6 +1755,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
                     "configFile": config_file,
                     "configCommit": config_commit,
                     "configRef": req.config_ref,
+                    "configSource": config_source,
                     "configChanged": config_changed,
                     "manifestsChanged": manifests_changed,
                     "sandbox": sandbox_info(false, true),
@@ -1878,12 +2037,20 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         "repo": repo,
         "start": start,
         "head": head,
+        "headIsWorktree": head_is_worktree,
+        "headLabel": if head_is_worktree { json!("working-tree") } else { Value::Null },
+        "workingTreePaths": working_tree_paths,
         "runId": req.run_id,
         "trigger": req.trigger,
         "prepare": req.prepare,
         "prepareResult": prepare_record,
         "acceptanceResult": acceptance_result,
         "inlineTestFiles": diff.inline_test_files,
+        "tamper": {
+            "tests": tamper_tests,
+            "ci": tamper_ci,
+            "config": tamper_config,
+        },
         "state": final_state,
         "summary": summary,
         "reason": reason,
@@ -1897,6 +2064,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         "configFile": config_file,
         "configCommit": config_commit,
         "configRef": req.config_ref,
+        "configSource": config_source,
         "configChanged": config_changed,
         "manifestsChanged": manifests_changed,
         "sandbox": sandbox_info(cache_dir_canon.is_some(), req.prepare),
@@ -1944,7 +2112,14 @@ fn blocked_record(
         "state": "blocked",
         "summary": "Blocked",
         "reason": reason,
-        "configCommit": start,
+        "configCommit": if req.trial_head_checks { &head } else { &start },
+        "configSource": if req.trial_head_checks {
+            "trial-head"
+        } else if req.config_ref.is_some() {
+            "config-ref"
+        } else {
+            "start"
+        },
         "configChanged": false,
         "manifestsChanged": false,
         "sandbox": sandbox_info(false, req.prepare),
@@ -2250,7 +2425,7 @@ fn run_owner_acceptance(
     item
 }
 
-/// Entry point for `peekumi verify --start <rev> --head <rev> [--prepare] [--json]`.
+/// Entry point for `peekumi verify [--start <rev>] [--head <rev>] [--working-tree] [--prepare] [--json]`.
 /// Exits 0 when all checks pass, 1 when a check fails, and 2 when blocked.
 pub fn cli(args: Vec<String>) -> ! {
     let opts = VerifyCli::parse_from(args);
@@ -2259,15 +2434,19 @@ pub fn cli(args: Vec<String>) -> ! {
     } else {
         opts.state_dir.clone()
     };
+    let use_worktree =
+        opts.working_tree || opts.head.is_none() || opts.head.as_deref() == Some("working-tree");
     let req = Request {
         repo: opts.directory.clone(),
         state: state_dir,
-        start: opts.start.clone(),
-        head: opts.head.clone(),
+        start: opts.start.clone().unwrap_or_default(),
+        head: opts.head.clone().unwrap_or_default(),
+        working_tree: use_worktree,
         prepare: opts.prepare,
         trigger: "cli".into(),
         run_id: None,
         config_ref: opts.config_ref.clone(),
+        trial_head_checks: false,
         acceptance: None,
     };
     let record = match run_sync(&req) {
@@ -2289,13 +2468,15 @@ pub fn cli(args: Vec<String>) -> ! {
     } else {
         let state = record["state"].as_str().unwrap_or("blocked");
         let summary = record["summary"].as_str().unwrap_or("");
-        println!(
-            "peekumi verify: {state} ({summary}) [{}..{}]",
-            &record["start"].as_str().unwrap_or("")
-                [..7.min(record["start"].as_str().unwrap_or("").len())],
-            &record["head"].as_str().unwrap_or("")
-                [..7.min(record["head"].as_str().unwrap_or("").len())],
-        );
+        let start_short = &record["start"].as_str().unwrap_or("")
+            [..7.min(record["start"].as_str().unwrap_or("").len())];
+        let head_label = if record["headIsWorktree"] == true {
+            "working-tree".to_string()
+        } else {
+            let h = record["head"].as_str().unwrap_or("");
+            h[..7.min(h.len())].to_string()
+        };
+        println!("peekumi verify: {state} ({summary}) [{start_short}..{head_label}]");
         if let Some(reason) = record["reason"].as_str() {
             println!("Reason: {reason}");
         }

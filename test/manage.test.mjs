@@ -417,3 +417,41 @@ cp "$src" "$out"
   );
   assert.match(run.stdout, /Linked .*peekumi/);
 });
+
+test("serve includes ~/.local/bin on PATH even when started from a minimal shell", async (t) => {
+  const { mkdir, chmod } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "peekumi-path-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = join(dir, "state");
+  const home = join(dir, "home");
+  await mkdir(state, { recursive: true });
+  await mkdir(join(home, ".local/bin"), { recursive: true });
+  await writeFile(
+    join(state, "config.json"),
+    JSON.stringify({
+      version: 1,
+      repositories: [process.cwd()],
+      port: 44421,
+      secureCookie: false,
+    }),
+  );
+  const probe = join(dir, "probe-peekumi");
+  await writeFile(probe, '#!/bin/sh\nprintf "%s" "$PATH"\n');
+  await chmod(probe, 0o755);
+  const result = spawnSync(process.execPath, ["scripts/manage.mjs", "serve"], {
+    encoding: "utf8",
+    env: {
+      HOME: home,
+      PATH: "/custom/first:/usr/bin:/bin",
+      PEEKUMI_HOME: state,
+      PEEKUMI_BINARY: probe,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const entries = result.stdout.split(":");
+  assert.equal(entries[0], "/custom/first");
+  assert.ok(
+    entries.includes(join(home, ".local/bin")),
+    `expected ~/.local/bin in PATH: ${result.stdout}`,
+  );
+});

@@ -5,6 +5,7 @@ import { createWorkflow, renderDiff } from "./workflow.js";
 import * as sessions from "./session.js";
 import { createFixes } from "./fixes.js";
 import { createAudit } from "./audit.js";
+import { createChecks } from "./checks.js";
 import { createNotifications } from "./notify.js";
 import { createFocus } from "./focus.js";
 import { installContextMenus, closeMenu, menuIsOpen } from "./menu.js";
@@ -382,6 +383,7 @@ const workflow = createWorkflow({
   },
   inspect: inspectRevision,
   openPlace: (target) => openPlace(target, { keepTab: true }),
+  openChecks: () => nav.go({ name: "checks" }),
   /** Shows a session's branch on the map, at a file when `path` is given; the chip leads back
    * to the session. */
   async showOnMap(r, path) {
@@ -414,6 +416,7 @@ const workflow = createWorkflow({
     (prList || []).filter((pr) => (pr.state || "OPEN") === "OPEN"),
   // The watched branch moved: show its new commits, as the Refresh button does.
   moved: () => {
+    checks.clearScan();
     if (!viewingPr && !exploring()) boot(true).catch(() => {});
   },
 });
@@ -475,6 +478,34 @@ const audit = createAudit({
   },
   redraw: () => renderPanel(),
   showing: () => nav.view().name === "audit",
+});
+const committedHead = () =>
+  commit(headRef)?.worktree ? metadata?.initialHead || headRef : headRef;
+// Proposed sandboxed checks for repository onboarding (checks.js): scans manifests & CI,
+// lets the owner choose check kinds (recommended preselected), proposes & validates checks,
+// and saves them as a draft instruction on .peekumi.json.
+const checks = createChecks({
+  api,
+  write: (route, body) =>
+    api(route, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  head: viewHead,
+  revision: committedHead,
+  using: () => agents.using("ask"),
+  agentName: () => agents.label(agents.current("ask")?.agent),
+  send: (ids) => workflow.prepareWith(ids),
+  saved: (n) => {
+    workflow.refresh(false);
+    showNotice(
+      `Saved ${n} draft instruction${n === 1 ? "" : "s"}. Tasks lists them.`,
+    );
+    setTimeout(() => showNotice(""), 2500);
+  },
+  redraw: () => renderPanel(),
+  showing: () => nav.view().name === "checks",
 });
 const ask = createAsk({
   revisionName: (sha) => revisionName(sha),
@@ -1299,10 +1330,44 @@ function fixText(breaks) {
   );
   return `${lines.join("\n")}\nKeep the behaviour the same, and keep the tests green.`;
 }
-/** One line for the sheet about `breaks` (see nodeBreaks): the rule, or how many rules, and
- * what breaks it, for example "Breaks ui-no-db · 3 calls to store.py". */
+const shortFile = (path = "") => path.split("/").pop() || path;
+const humanRule = (id = "") => id.replace(/[-_]+/g, " ").trim();
+const kindVerb = (kind = "") =>
+  ({
+    calls: "calls",
+    imports: "imports",
+    implements: "implements",
+    inherits: "inherits from",
+  })[kind] || "depends on";
+const formatDuration = (ms) =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+const humanReason = (reason = "") =>
+  String(reason || "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+const statusWord = (status = "") =>
+  ({
+    added: "added",
+    modified: "modified",
+    removed: "removed",
+    deleted: "deleted",
+    renamed: "renamed",
+    A: "added",
+    M: "modified",
+    D: "deleted",
+    T: "type changed",
+  })[status] || status;
+/** One line for the sheet about `breaks` (see nodeBreaks): what broke and the plain-English
+ * rule message, for example "1 import of store.py · The UI goes through services". */
 function breaksLine(breaks) {
   const rules = [...new Set(breaks.map((b) => b.rule))];
+  const messages = [
+    ...new Set(
+      breaks
+        .map((b) => (b.message || "").trim().replace(/\.$/, ""))
+        .filter(Boolean),
+    ),
+  ];
   const targets = [...new Set(breaks.map((b) => b.target))];
   const kinds = [...new Set(breaks.map((b) => b.kind))];
   const n = breaks.reduce((sum, b) => sum + b.count, 0);
@@ -1315,11 +1380,12 @@ function breaksLine(breaks) {
   const noun = kinds.length === 1 && nouns[kinds[0]];
   const what =
     noun && targets.length === 1
-      ? `${n} ${noun[n === 1 ? 0 : 1]} ${noun[2]} ${targets[0].split("/").pop()}`
+      ? `${n} ${noun[n === 1 ? 0 : 1]} ${noun[2]} ${shortFile(targets[0])}`
       : `${n} relationship${n === 1 ? "" : "s"}`;
+  if (messages.length === 1) return `${what} · ${messages[0]}`;
   return rules.length === 1
-    ? `Breaks ${rules[0]} · ${what}`
-    : `Breaks ${rules.length} rules · ${what}`;
+    ? `${what} · breaks ${humanRule(rules[0])}`
+    : `${what} · breaks ${rules.length} rules`;
 }
 /** True when a relationship that starts at `source` starts in `node`. */
 const startsIn = (node, source) =>
@@ -2721,19 +2787,21 @@ async function restorePlace() {
   openLinkedRun();
 }
 /** Opens what a notification links to: a run (`?task=`), the Proposed rules page
- * (`?audit=1`) or the Proposed fixes page (`?fixes=1`). The address then drops it, so a reload does not open it again. */
+ * (`?audit=1`), Proposed fixes (`?fixes=1`) or Proposed checks (`?checks=1`). The address then drops it, so a reload does not open it again. */
 function openLinkedRun() {
   const url = new URL(location.href),
     id = url.searchParams.get("task"),
     rules = url.searchParams.get("audit"),
-    fixed = url.searchParams.get("fixes");
-  if (!id && !rules && !fixed) return;
-  for (const key of ["task", "audit", "fixes"]) url.searchParams.delete(key);
+    fixed = url.searchParams.get("fixes"),
+    checkSetup = url.searchParams.get("checks");
+  if (!id && !rules && !fixed && !checkSetup) return;
+  for (const key of ["task", "audit", "fixes", "checks"])
+    url.searchParams.delete(key);
   replaceUrl(url);
   if (!isOwner()) return;
   if (id) workflow.openTask(id).catch(() => {});
-  // A rule audit or a fix proposal ended: its notification opens its page.
-  else nav.go({ name: rules ? "audit" : "fixes" });
+  // A rule audit, fix proposal or check setup ended: its notification opens its page.
+  else nav.go({ name: rules ? "audit" : checkSetup ? "checks" : "fixes" });
 }
 async function restoreMapPlace() {
   if (!comparison) return;
@@ -3614,8 +3682,10 @@ const mapVerify = {
             tone,
             meta: [
               c.skipReason || c.detail,
-              c.durationMs != null && obs !== "skipped" && `${c.durationMs}ms`,
-              run.sandbox?.engine && obs !== "skipped" && run.sandbox.engine,
+              c.durationMs != null &&
+                obs !== "skipped" &&
+                formatDuration(c.durationMs),
+              run.sandbox?.engine && obs !== "skipped" && "in sandbox",
             ]
               .filter(Boolean)
               .join(" · "),
@@ -3655,6 +3725,11 @@ const mapVerify = {
         run?.configRef || (source === "pr" ? defaultBranch : null);
       if (missingAtStart) {
         btns.push(
+          Button({
+            label: "Set up checks",
+            variant: "primary",
+            onClick: () => nav.go({ name: "checks" }),
+          }),
           Button({
             label: `Run checks from ${defaultBranch}`,
             variant: "secondary",
@@ -3775,28 +3850,28 @@ function prCard() {
   const prSpots = [
     ...prTamper.tests.map((f) =>
       EvidenceItem({
-        label: f.path,
+        label: `Test file ${statusWord(f.status)}: ${shortFile(f.path)}`,
         outcome: "Test changed",
         tone: "open",
-        meta: `${f.status} · tap to inspect on map`,
+        meta: `${f.path} · tap to inspect`,
         onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
       }),
     ),
     ...prTamper.ci.map((f) =>
       EvidenceItem({
-        label: f.path,
+        label: `CI config ${statusWord(f.status)}: ${shortFile(f.path)}`,
         outcome: "CI changed",
         tone: "open",
-        meta: `${f.status} · tap to inspect on map`,
+        meta: `${f.path} · tap to inspect`,
         onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
       }),
     ),
     ...prTamper.config.map((f) =>
       EvidenceItem({
-        label: f.path,
-        outcome: "Rules or checks changed",
+        label: `Rules or checks ${statusWord(f.status)}: ${shortFile(f.path)}`,
+        outcome: "Config changed",
         tone: "open",
-        meta: `${f.status} · tap to inspect on map`,
+        meta: `${f.path} · tap to inspect`,
         onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
       }),
     ),
@@ -3805,18 +3880,20 @@ function prCard() {
     const c = comparison.crapData;
     prSpots.push(
       EvidenceItem({
-        label: `CRAP analysed ${c.filesAnalysed} of ${c.filesChanged} changed files`,
+        label: `Test risk measured for ${c.filesAnalysed} of ${c.filesChanged} changed files`,
         outcome: c.riskyCount
-          ? `${c.riskyCount} risky (> ${c.threshold})`
+          ? `${c.riskyCount} high risk`
           : c.filesAnalysed
             ? "Measured"
             : "Not available",
         tone: c.riskyCount ? "bad" : c.filesAnalysed ? "good" : "open",
         meta:
-          c.excludedFiles
-            ?.slice(0, 4)
-            .map((f) => `${f.path} (${f.reason})`)
-            .join("; ") || "",
+          c.excludedFiles?.length > 0
+            ? `Python only · skipped ${c.excludedFiles
+                .slice(0, 4)
+                .map((f) => shortFile(f.path))
+                .join(", ")}`
+            : "",
       }),
     );
   }
@@ -4539,6 +4616,85 @@ function renderInstructionsHere(body) {
     );
     body.append(link);
   }
+  // Quiet onboarding card on repo root when sandboxed checks or dependency rules are not yet set up.
+  const scanSha = committedHead();
+  if (
+    isOwner() &&
+    !prData &&
+    !selected &&
+    scope?.kind === "repo" &&
+    scanSha &&
+    scanSha !== "uncommitted"
+  ) {
+    const repoKey = metadata?.name || metadata?.directory || "default";
+    const hideKey = `peekumi.hideOnboard:${repoKey}`;
+    let hidden = false;
+    try {
+      hidden = localStorage.getItem(hideKey) === "1";
+    } catch {}
+    if (!hidden) {
+      const entry = checks.scanFor(scanSha);
+      const scan = entry?.scan;
+      if (scan && (!scan.hasChecks || !scan.hasRules)) {
+        const missing = Number(!scan.hasChecks) + Number(!scan.hasRules);
+        const cardActions = [];
+        if (!scan.hasChecks)
+          cardActions.push(
+            Button({
+              label: "Set up checks",
+              variant: "primary",
+              onClick: () => nav.go({ name: "checks" }),
+            }),
+          );
+        if (!scan.hasRules)
+          cardActions.push(
+            Button({
+              label: "Propose rules",
+              variant: scan.hasChecks ? "primary" : "secondary",
+              onClick: () => nav.go({ name: "audit" }),
+            }),
+          );
+        cardActions.push(
+          Button({
+            label: "Dismiss",
+            variant: "plain",
+            onClick: () => {
+              try {
+                localStorage.setItem(hideKey, "1");
+              } catch {}
+              renderPanel();
+            },
+          }),
+        );
+        body.append(
+          EvidenceSection(
+            {
+              title: "Set up this repository",
+              tone: "open",
+              summary: `${missing} left`,
+            },
+            EvidenceItem({
+              label: "Dependency rules",
+              outcome: scan.hasRules ? "Configured" : "Not set up",
+              tone: scan.hasRules ? "good" : "open",
+              meta: scan.hasRules
+                ? `Configured in ${scan.configFile || ".peekumi.json"}`
+                : "Guards module boundaries as the codebase grows",
+            }),
+            EvidenceItem({
+              label: "Sandboxed checks",
+              outcome: scan.hasChecks ? "Configured" : "Not set up",
+              tone: scan.hasChecks ? "good" : "open",
+              meta: scan.hasChecks
+                ? `Configured in ${scan.configFile || ".peekumi.json"}`
+                : "Needed to verify agent tasks & measure test risk (CRAP)",
+            }),
+            Actions({}, ...cardActions),
+          ),
+        );
+      }
+    }
+  }
   if (
     isOwner() &&
     !prData &&
@@ -4565,28 +4721,28 @@ function renderInstructionsHere(body) {
       const spots = [
         ...tamper.tests.map((f) =>
           EvidenceItem({
-            label: f.path,
+            label: `Test file ${statusWord(f.status)}: ${shortFile(f.path)}`,
             outcome: "Test edited",
             tone: "open",
-            meta: `${f.status} · tap to inspect on map`,
+            meta: `${f.path} · tap to inspect`,
             onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
           }),
         ),
         ...tamper.ci.map((f) =>
           EvidenceItem({
-            label: f.path,
+            label: `CI config ${statusWord(f.status)}: ${shortFile(f.path)}`,
             outcome: "CI edited",
             tone: "open",
-            meta: `${f.status} · tap to inspect on map`,
+            meta: `${f.path} · tap to inspect`,
             onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
           }),
         ),
         ...tamper.config.map((f) =>
           EvidenceItem({
-            label: f.path,
-            outcome: "Rules/checks edited",
+            label: `Rules or checks ${statusWord(f.status)}: ${shortFile(f.path)}`,
+            outcome: "Config edited",
             tone: "open",
-            meta: `${f.status} · tap to inspect on map`,
+            meta: `${f.path} · tap to inspect`,
             onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
           }),
         ),
@@ -4715,6 +4871,7 @@ function drawTab() {
   if (view.name === "conversations") return renderConversations(body);
   if (view.name === "fixes") return fixes.render(body);
   if (view.name === "audit") return audit.render(body);
+  if (view.name === "checks") return checks.render(body);
   if (page) return workflow.render(body, view);
   if (view.aspect === "details") return renderInstructionsHere(body);
   if (view.aspect === "source") {
@@ -4852,11 +5009,17 @@ function ruleSummary() {
       button("btn sm", "Review relationships", () => nav.toMap("dependencies")),
     );
 
+  const limitsNote = [
+    checks.unresolved &&
+      `${checks.unresolved} link${checks.unresolved === 1 ? "" : "s"} could not be resolved`,
+    checks.analysisGaps.length &&
+      `${checks.analysisGaps.length} file${checks.analysisGaps.length === 1 ? "" : "s"} could not be fully analysed`,
+  ].filter(Boolean);
   box.append(
     element(
       "p",
       "",
-      `Repository checks · ${checks.config} · ${phase} revision. ${checks.unresolved} external, unresolved or ambiguous relationships; ${checks.analysisGaps.length} files with analysis gaps.`,
+      `Rules from ${checks.config} (${phase === "before" ? "before" : "after"} the change). ${limitsNote.length ? limitsNote.join("; ") + "." : "All links were resolved."}`,
     ),
   );
   for (const error of checks.errors)
@@ -4866,25 +5029,35 @@ function ruleSummary() {
     box.append(element("p", "rule-warning", warning));
   if (added.length) {
     box.append(element("p", "rule-added-head", "Added by this comparison:"));
-    for (const b of added.slice(0, 20))
+    for (const b of added.slice(0, 20)) {
+      const why = (b.message || "").trim().replace(/\.$/, "");
+      const from = shortFile(b.source.path);
+      const to = shortFile(b.target.path);
       box.append(
         element(
           "p",
           "rule-added",
-          `${b.rule}: ${b.source.path} → ${b.target.path} (${b.kind})`,
+          `${from === to ? b.source.path : from} ${kindVerb(b.kind)} ${from === to ? b.target.path : to} — ${why || humanRule(b.rule)}`,
         ),
       );
+    }
     if (added.length > 20)
       box.append(element("p", "", `${added.length - 20} more`));
   }
-  for (const c of checks.coverage || [])
+  for (const c of checks.coverage || []) {
+    const name = (c.message || "").trim().replace(/\.$/, "") || humanRule(c.id);
+    const broken = c.broke
+      ? `${c.broke} break${c.broke === 1 ? "" : "s"}`
+      : "no breaks";
+    const gap = c.unresolved ? ` · ${c.unresolved} unresolved` : "";
     box.append(
       element(
         "p",
         "rule-coverage",
-        `${c.id}: checked ${c.checked}, broke ${c.broke}, unresolved ${c.unresolved}`,
+        `${name}: ${broken} across ${c.checked} checked link${c.checked === 1 ? "" : "s"}${gap}`,
       ),
     );
+  }
   if (checks.state === "not configured")
     box.append(
       element(
@@ -4948,8 +5121,14 @@ function renderDependencies(body) {
     const pairs = new Map();
     for (const b of inside) {
       const key = `${b.source}→${b.target}:${b.kind}`;
-      const entry = pairs.get(key) || { ...b, rules: new Set(), count: 0 };
+      const entry = pairs.get(key) || {
+        ...b,
+        rules: new Set(),
+        messages: new Set(),
+        count: 0,
+      };
       entry.rules.add(b.rule);
+      if (b.message) entry.messages.add(b.message.trim().replace(/\.$/, ""));
       entry.count = Math.max(entry.count, b.count);
       pairs.set(key, entry);
     }
@@ -4958,17 +5137,21 @@ function renderDependencies(body) {
       const row = button("break-row", "", () =>
         navigate({ kind: "file", path: b.source }),
       );
+      const from = shortFile(b.source);
+      const to = shortFile(b.target);
+      const why =
+        [...b.messages].join("; ") || [...b.rules].map(humanRule).join(", ");
       const text = element("span", "row-text");
       text.append(
         element(
           "span",
           "rt",
-          `${b.source.split("/").pop()} → ${b.target.split("/").pop()}`,
+          `${from === to ? b.source : from} ${kindVerb(b.kind)} ${from === to ? b.target : to}`,
         ),
         element(
           "span",
           "rd",
-          `${kindCount(b.count, b.kind)} · ${[...b.rules].join(", ")}`,
+          b.count > 1 ? `${kindCount(b.count, b.kind)} · ${why}` : why,
         ),
       );
       row.append(glyph("broken"), text, glyph("forward"));
@@ -5037,7 +5220,7 @@ function renderDependencies(body) {
     row.append(statusIcon(edge.status), text, glyph("forward"));
     li.append(row);
     for (const v of before ? edge.violationsBefore : edge.violationsAfter)
-      li.append(element("p", "rule-error", `${v.id}: ${v.message}`));
+      li.append(element("p", "rule-error", v.message || humanRule(v.id)));
     if (selected?.key === edge.key) {
       const pairs = element("div", "relation-pairs");
       for (const pair of edge.pairs.values())
@@ -5112,20 +5295,33 @@ function renderDependencies(body) {
       const fact = before ? r.before : r.after || r.before;
       const item = element("div", "relation-evidence-row");
       item.dataset.resolution = fact.resolution;
+      const resLabel =
+        {
+          resolved: "Resolved",
+          unresolved: "Could not resolve",
+          ambiguous: "Multiple possible targets",
+          external: "External dependency",
+        }[fact.resolution] || humanReason(fact.resolution);
+      const statusLabel =
+        r.status && r.status !== "unchanged"
+          ? labels[r.status]?.toLowerCase() || r.status
+          : "";
       item.append(
         element(
           "p",
           "rt",
-          `${fact.source.symbol || fact.source.path} ${fact.kind} ${fact.target}`,
+          `${fact.source.symbol || shortFile(fact.source.path)} ${kindVerb(fact.kind)} ${shortFile(fact.target)}`,
         ),
         element(
           "small",
           "rd",
-          `${fact.resolution} · ${fact.reason} · ${r.status}`,
+          [resLabel, humanReason(fact.reason), statusLabel]
+            .filter(Boolean)
+            .join(" · "),
         ),
       );
       for (const v of fact.violations)
-        item.append(element("p", "rule-error", `${v.id}: ${v.message}`));
+        item.append(element("p", "rule-error", v.message || humanRule(v.id)));
       item.append(
         button(
           "link-button",

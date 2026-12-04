@@ -21,6 +21,7 @@ import {
   Button,
   Disclosure,
   EmptyState,
+  EvidenceItem,
   InlineError,
   Note,
   ProposalRow,
@@ -198,24 +199,56 @@ export function createFixes({
     redraw();
   }
 
+  const shortFile = (path = "") => path.split("/").pop() || path;
+  const shortFiles = (paths = []) => {
+    const names = [...new Set(paths.map(shortFile).filter(Boolean))];
+    if (names.length <= 2) return names.join(" and ");
+    return `${names.slice(0, 2).join(", ")} and ${plural(names.length - 2, "other file")}`;
+  };
+  const humanRule = (id = "") => id.replace(/[-_]+/g, " ").trim();
+  const ruleSentence = (message, rule) =>
+    (message || "").trim().replace(/\.$/, "") || humanRule(rule);
+  const kindVerb = (kinds = [], many = false) => {
+    const k = kinds.length === 1 ? kinds[0] : "";
+    const verbs = {
+      calls: many ? "call" : "calls",
+      imports: many ? "import" : "imports",
+      implements: many ? "implement" : "implements",
+      inherits: many ? "inherit from" : "inherits from",
+    };
+    return verbs[k] || (many ? "depend on" : "depends on");
+  };
+  const kindGerund = (kinds = []) => {
+    const k = kinds.length === 1 ? kinds[0] : "";
+    return (
+      {
+        calls: "calling",
+        imports: "importing",
+        implements: "implementing",
+        inherits: "inheriting from",
+      }[k] || "depending on"
+    );
+  };
+  const targetLabel = (target = {}) =>
+    target.symbol
+      ? `${target.symbol} in ${shortFile(target.path)}`
+      : shortFile(target.path);
+
   /** The proposals in the list that shows: `{key, title, line, anchor}`. */
   function items() {
     if (shown.mode === "peekumi")
       return shown.groups.map((g) => ({
         key: `${shown.commit}:p:${g.id}`,
-        title: g.target.symbol
-          ? `${g.target.symbol} in ${g.target.path.split("/").pop()}`
-          : g.target.path,
-        line: `${g.rule} · ${plural(g.count, "break")} from ${plural(g.sources.length, "file")}`,
+        title: `Stop ${g.sources.length === 1 ? shortFile(g.sources[0]) : plural(g.sources.length, "file")} from ${kindGerund(g.kinds)} ${targetLabel(g.target)}`,
+        line: `${ruleSentence(g.message, g.rule)} · ${plural(g.count, "break")}`,
         anchor: g.anchor,
       }));
     return shown.agent.fixes.map((f) => ({
       key: `${shown.commit}:a:${f.id}`,
       title: f.title,
       line: [
-        f.rules.join(", "),
-        plural(f.count, "break"),
-        ...(f.files.length ? [f.files.join(", ")] : []),
+        `Fixes ${plural(f.count, "break")}`,
+        ...(f.files.length ? [shortFiles(f.files)] : []),
       ].join(" · "),
       anchor: f.anchor,
     }));
@@ -255,9 +288,12 @@ export function createFixes({
         open,
       },
       shown.groups.map((g) =>
-        Note(
-          `${g.target.symbol ? `${g.target.symbol} in ${g.target.path}` : g.target.path} · ${g.rule} · ${plural(g.count, "break")} from ${g.sources.join(", ")}`,
-        ),
+        EvidenceItem({
+          label: `${shortFiles(g.sources)} ${kindVerb(g.kinds, g.sources.length !== 1)} ${targetLabel(g.target)}`,
+          meta: ruleSentence(g.message, g.rule),
+          outcome: plural(g.count, "break"),
+          tone: "open",
+        }),
       ),
     );
 

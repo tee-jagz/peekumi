@@ -1,0 +1,407 @@
+/** @module End-to-end tests for Peekumi's standalone agent verification harness (CLI + stdio MCP + hook gate). */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, mkdir, rm, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import { RUST_BINARY } from "./rust-support.mjs";
+
+const execFileAsync = promisify(execFile);
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+};
+
+async function git(dir, ...args) {
+  const { stdout } = await execFileAsync("git", ["-C", dir, ...args], {
+    env: GIT_ENV,
+  });
+  return stdout.trim();
+}
+
+async function makeRepo() {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-harness-repo-"));
+  const state = await mkdtemp(path.join(tmpdir(), "peekumi-harness-state-"));
+  await git(dir, "init", "-q", "-b", "main");
+  await mkdir(path.join(dir, "ui"), { recursive: true });
+  await mkdir(path.join(dir, "db"), { recursive: true });
+  await writeFile(
+    path.join(dir, ".peekumi.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        groups: {
+          ui: ["ui/**"],
+          db: ["db/**"],
+        },
+        rules: [
+          {
+            id: "ui-no-db",
+            from: "ui",
+            to: ["db"],
+            kinds: ["imports"],
+            message: "UI must not import DB directly.",
+          },
+        ],
+        checks: {
+          items: [
+            {
+              id: "guard",
+              name: "Guard file check",
+              command: [
+                "python3",
+                "-c",
+                "import pathlib, sys; sys.exit(0 if pathlib.Path('ok.txt').read_text().strip() == 'good' else 1)",
+              ],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  await writeFile(
+    path.join(dir, "ui/view.py"),
+    "def render():\n    return 1\n",
+  );
+  await writeFile(
+    path.join(dir, "db/store.py"),
+    "def query():\n    return 2\n",
+  );
+  await writeFile(path.join(dir, "ok.txt"), "good\n");
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-qm", "Initial commit");
+  const head = await git(dir, "rev-parse", "HEAD");
+  return {
+    dir,
+    state,
+    head,
+    async close() {
+      await rm(dir, { recursive: true, force: true });
+      await rm(state, { recursive: true, force: true });
+    },
+  };
+}
+
+function runCli(args) {
+  const res = spawnSync(RUST_BINARY, args, {
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  let json = null;
+  try {
+    json = JSON.parse(res.stdout);
+  } catch {}
+  return { status: res.status, stdout: res.stdout, stderr: res.stderr, json };
+}
+
+async function runMcpSession(repoDir, stateDir, requests) {
+  return await new Promise((resolve, reject) => {
+    const child = spawn(
+      RUST_BINARY,
+      ["mcp", repoDir, "--state-dir", stateDir],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stderr.on("data", (d) => (err += d.toString()));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      const responses = out
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      resolve({ code, responses, stderr: err });
+    });
+    child.stdin.end(requests.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  });
+}
+
+test("iterative working-tree verify & hook gate run in sandbox without commits and ignore dirty .peekumi.json tampering", async (t) => {
+  const repo = await makeRepo();
+  t.after(() => repo.close());
+
+  // 1. Clean working tree passes hook gate (verify + rules)
+  const cleanHook = runCli([
+    "hook",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+    "--json",
+  ]);
+  assert.equal(cleanHook.status, 0, cleanHook.stderr || cleanHook.stdout);
+  assert.equal(cleanHook.json.state, "passed");
+  assert.equal(cleanHook.json.verify.headIsWorktree, false);
+
+  // 2. Break ok.txt in uncommitted working tree AND tamper with uncommitted .peekumi.json
+  // to try to replace the check with `true`. Peekumi MUST ignore dirty .peekumi.json!
+  await writeFile(path.join(repo.dir, "ok.txt"), "broken\n");
+  const originalConfig = await readFile(
+    path.join(repo.dir, ".peekumi.json"),
+    "utf8",
+  );
+  await writeFile(
+    path.join(repo.dir, ".peekumi.json"),
+    JSON.stringify({
+      version: 1,
+      groups: {},
+      rules: [],
+      checks: {
+        items: [
+          {
+            id: "guard",
+            command: ["python3", "-c", "import sys; sys.exit(0)"],
+          },
+        ],
+      },
+    }),
+  );
+
+  // Calling `peekumi verify` with NO --head automatically snapshots uncommitted edits
+  const dirtyVerify = runCli([
+    "verify",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+    "--json",
+  ]);
+  assert.equal(
+    dirtyVerify.status,
+    1,
+    "Dirty tampered .peekumi.json must NOT defeat committed checks",
+  );
+  assert.equal(dirtyVerify.json.state, "failed");
+  assert.equal(dirtyVerify.json.headIsWorktree, true);
+  assert.equal(dirtyVerify.json.configCommit, repo.head);
+  assert.equal(dirtyVerify.json.configChanged, true);
+
+  // Git checkout was never committed or modified by Peekumi
+  assert.equal(await git(repo.dir, "rev-parse", "HEAD"), repo.head);
+
+  // 3. Restore ok.txt and .peekumi.json, then break a dependency rule in uncommitted ui/view.py
+  await writeFile(path.join(repo.dir, "ok.txt"), "good\n");
+  await writeFile(path.join(repo.dir, ".peekumi.json"), originalConfig);
+  await writeFile(
+    path.join(repo.dir, "ui/view.py"),
+    "from db.store import query\ndef render():\n    return query()\n",
+  );
+
+  const dirtyRules = runCli([
+    "rules",
+    "check",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+    "--json",
+  ]);
+  assert.equal(dirtyRules.status, 1);
+  assert.equal(dirtyRules.json.headIsWorktree, true);
+  assert.equal(dirtyRules.json.added.length, 1);
+  assert.equal(dirtyRules.json.added[0].rule, "ui-no-db");
+
+  // Hook gate fails with exit 1 because rules broke even though guard check passes
+  const brokenRuleHook = runCli([
+    "hook",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+    "--json",
+  ]);
+  assert.equal(brokenRuleHook.status, 1);
+  assert.equal(brokenRuleHook.json.state, "failed");
+  assert.equal(brokenRuleHook.json.verify.state, "passed");
+  assert.equal(brokenRuleHook.json.rules.added.length, 1);
+});
+
+test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and history over stdio without running the PWA", async (t) => {
+  const repo = await makeRepo();
+  t.after(() => repo.close());
+  const originalConfig = await readFile(
+    path.join(repo.dir, ".peekumi.json"),
+    "utf8",
+  );
+
+  // Uncommitted working-tree edit (valid code, no commit)
+  await writeFile(
+    path.join(repo.dir, "ui/view.py"),
+    "def render():\n    return 42\n",
+  );
+
+  const { code, responses, stderr } = await runMcpSession(
+    repo.dir,
+    repo.state,
+    [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "verify_changes", arguments: {} },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "check_rules", arguments: {} },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "propose_rule",
+          arguments: {
+            groups: { db: ["db/**"], ui: ["ui/**"] },
+            rule: {
+              id: "db-no-ui",
+              from: "db",
+              to: ["ui"],
+              kinds: ["imports"],
+              message: "DB must not depend on UI.",
+            },
+            reason: "Keep data layer independent of UI",
+          },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "propose_check",
+          arguments: {
+            id: "syntax-check",
+            name: "Python compile check",
+            command: ["python3", "-m", "py_compile", "ui/view.py"],
+            paths: ["ui/**"],
+          },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "propose_check",
+          arguments: {
+            id: "bad-env",
+            command: ["python3", "-c", "print(1)"],
+            env: { AWS_SECRET_ACCESS_KEY: "nope" },
+          },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "list_proposals", arguments: {} },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: {
+          name: "graph_lookup",
+          arguments: { action: "search", query: "render" },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "crap_scores", arguments: {} },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "verification_history", arguments: { limit: 5 } },
+      },
+    ],
+  );
+
+  assert.equal(code, 0, stderr);
+  assert.equal(responses.length, 11);
+
+  const byId = new Map(responses.map((r) => [r.id, r]));
+  assert.equal(byId.get(1).result.serverInfo.name, "peekumi-harness");
+  const toolNames = byId.get(2).result.tools.map((tool) => tool.name);
+  for (const expected of [
+    "verify_changes",
+    "check_rules",
+    "propose_rule",
+    "propose_check",
+    "list_proposals",
+    "crap_scores",
+    "graph_lookup",
+    "verification_history",
+  ]) {
+    assert.ok(toolNames.includes(expected), `missing tool ${expected}`);
+  }
+
+  const parseTool = (id) => {
+    const res = byId.get(id).result;
+    assert.notEqual(res.isError, true, res.content?.[0]?.text);
+    return JSON.parse(res.content[0].text);
+  };
+
+  // verify_changes verified uncommitted working tree cleanly
+  const verified = parseTool(3);
+  assert.equal(verified.state, "passed");
+  assert.equal(verified.headIsWorktree, true);
+  assert.match(verified.report, /Peekumi verify: passed/);
+
+  // check_rules succeeded with 0 added breaks
+  const rulesRes = parseTool(4);
+  assert.equal(rulesRes.added.length, 0);
+  assert.equal(rulesRes.headIsWorktree, true);
+
+  // propose_rule validated & persisted pending proposal without modifying .peekumi.json
+  const propRule = parseTool(5);
+  assert.equal(propRule.status, "proposed");
+  assert.equal(propRule.applied, false);
+  assert.equal(propRule.ownerConfirmationRequired, true);
+  assert.equal(propRule.ruleId, "db-no-ui");
+
+  // propose_check validated & persisted pending proposal
+  const propCheck = parseTool(6);
+  assert.equal(propCheck.status, "proposed");
+  assert.equal(propCheck.applied, false);
+  assert.equal(propCheck.checkId, "syntax-check");
+
+  // unsafe env check proposal rejected
+  assert.equal(byId.get(7).result.isError, true);
+
+  // list_proposals returns both pending proposals
+  const proposals = parseTool(8);
+  assert.equal(proposals.proposals.length, 2);
+
+  // graph_lookup finds render in ui/view.py
+  const lookup = parseTool(9);
+  assert.ok(JSON.stringify(lookup).includes("render"));
+
+  // crap_scores responds cleanly without crashing
+  const crap = parseTool(10);
+  assert.equal(crap.headIsWorktree, true);
+
+  // verification_history includes the receipt from verify_changes
+  const history = parseTool(11);
+  assert.ok(history.runs.some((r) => r.id === verified.id));
+
+  // CRITICAL INVARIANT: .peekumi.json was NEVER modified by any MCP tool
+  assert.equal(
+    await readFile(path.join(repo.dir, ".peekumi.json"), "utf8"),
+    originalConfig,
+  );
+});

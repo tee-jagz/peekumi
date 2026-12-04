@@ -846,10 +846,12 @@ impl Workflow {
                 state: self.state.clone(),
                 start,
                 head: head.to_string(),
+                working_tree: false,
                 prepare: false,
                 trigger: "auto".into(),
                 run_id: Some(id.to_string()),
                 config_ref: None,
+                trial_head_checks: false,
                 acceptance,
             });
         }

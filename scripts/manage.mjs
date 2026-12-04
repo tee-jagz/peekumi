@@ -48,6 +48,35 @@ const formerServices = [
 const system = platform();
 const uid = process.getuid?.();
 const node = process.execPath;
+/** Merges the current PATH with standard user and system tool folders so background services
+ * find CLIs such as claude, codex, gh and tailscale even when started from a minimal shell. */
+function servicePath() {
+  const home = homedir();
+  const defaults =
+    system === "darwin"
+      ? [
+          join(home, ".local/bin"),
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          join(home, ".cargo/bin"),
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin",
+        ]
+      : [
+          join(home, ".local/bin"),
+          "/usr/local/bin",
+          join(home, ".cargo/bin"),
+          "/usr/bin",
+          "/bin",
+        ];
+  const seen = new Set();
+  return [...(process.env.PATH || "").split(":"), ...defaults]
+    .filter((entry) => entry && !seen.has(entry) && seen.add(entry))
+    .join(":");
+}
 const executable =
   setting("BINARY") ||
   ((await exists(join(root, "libexec/peekumi"))) &&
@@ -66,6 +95,7 @@ function run(program, args, options = {}) {
     timeout: 30000,
     encoding: "utf8",
     ...options,
+    env: { ...process.env, PATH: servicePath(), ...options.env },
   });
   if (result.error)
     throw new Error(`Cannot run ${program}: ${result.error.message}`);
@@ -204,7 +234,7 @@ async function installService() {
     await mkdir(dirname(plist), { recursive: true });
     const env = {
       PEEKUMI_HOME: state,
-      PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+      PATH: servicePath(),
     };
     await writeFile(
       plist,
@@ -222,7 +252,7 @@ async function installService() {
     await mkdir(dirname(unit), { recursive: true });
     await writeFile(
       unit,
-      `[Unit]\nDescription=Peekumi\nAfter=network.target\n[Service]\nExecStart=${args.map(unitArg).join(" ")}\nEnvironment=${unitArg("PEEKUMI_HOME=" + state)}\nEnvironment=${unitArg("PATH=" + process.env.PATH)}\nRestart=on-failure\nRestartSec=5\nUMask=0077\n[Install]\nWantedBy=default.target\n`,
+      `[Unit]\nDescription=Peekumi\nAfter=network.target\n[Service]\nExecStart=${args.map(unitArg).join(" ")}\nEnvironment=${unitArg("PEEKUMI_HOME=" + state)}\nEnvironment=${unitArg("PATH=" + servicePath())}\nRestart=on-failure\nRestartSec=5\nUMask=0077\n[Install]\nWantedBy=default.target\n`,
       { mode: 0o600 },
     );
     run("systemctl", ["--user", "daemon-reload"]);
@@ -302,6 +332,7 @@ async function stop() {
 }
 async function doctor() {
   const checks = [];
+  const env = { ...process.env, PATH: servicePath() };
   for (const [name, cmd, args, required] of [
     ["Git", "git", ["--version"], true],
     ["Server", executable, ["--version"], true],
@@ -315,7 +346,7 @@ async function doctor() {
       checks.push({
         name,
         ok: true,
-        detail: run(cmd, args).split("\n")[0],
+        detail: run(cmd, args, { env }).split("\n")[0],
         required,
       });
     } catch {
@@ -552,9 +583,14 @@ async function main() {
   )
     throw new Error("--tunnel is supported only by peekumi share");
   if (command === "doctor") return doctor();
-  if (command === "verify") {
-    const child = spawn(executable, ["verify", ...process.argv.slice(3)], {
+  if (["verify", "mcp", "rules", "crap", "hook"].includes(command)) {
+    const child = spawn(executable, [command, ...process.argv.slice(3)], {
       stdio: "inherit",
+      env: {
+        ...process.env,
+        PEEKUMI_PARSER_ROOT: process.env.PEEKUMI_PARSER_ROOT || root,
+        PEEKUMI_NODE: process.env.PEEKUMI_NODE || node,
+      },
     });
     for (const signal of ["SIGTERM", "SIGINT"])
       process.on(signal, () => child.kill(signal));
@@ -624,7 +660,7 @@ async function main() {
     for (const repo of c.repositories.slice(1)) params.push("--repo", repo);
     if (c.secureCookie) params.push("--secure-cookie");
     if (c.tailscaleOwner) params.push("--tailscale-owner", c.tailscaleOwner);
-    const env = { ...process.env };
+    const env = { ...process.env, PATH: servicePath() };
     delete env.PEEKUMI_TOKEN;
     delete env.STRATA_TOKEN;
     const child = spawn(executable, params, { stdio: "inherit", env });

@@ -655,7 +655,13 @@ impl Rules {
                         rule["id"].as_str().unwrap_or("")
                     ));
                 }
-                json!({"id":rule["id"],"checked":checked,"broke":broke,"unresolved":unresolved})
+                json!({
+                    "id": rule["id"],
+                    "message": rule["message"].as_str().unwrap_or(""),
+                    "checked": checked,
+                    "broke": broke,
+                    "unresolved": unresolved,
+                })
             })
             .collect();
         (coverage, warnings)
@@ -936,11 +942,11 @@ mod tests {
         let (coverage, warnings) = rules.coverage(&relations, &["ui/a.js", "ui/c.js", "db/b.js"]);
         assert_eq!(
             coverage[0],
-            json!({"id":"ui-no-db","checked":2,"broke":1,"unresolved":1})
+            json!({"id":"ui-no-db","message":"","checked":2,"broke":1,"unresolved":1})
         );
         assert_eq!(
             coverage[1],
-            json!({"id":"dead","checked":0,"broke":0,"unresolved":0})
+            json!({"id":"dead","message":"","checked":0,"broke":0,"unresolved":0})
         );
         assert!(
             warnings

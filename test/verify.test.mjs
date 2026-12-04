@@ -676,3 +676,124 @@ test("Phase 2: scoped paths skip honestly, match renames/deletions, and standalo
   ]);
   assert.deepEqual(ntRun.json.inlineTestFiles, ["src/lib.rs"]);
 });
+
+test("check onboarding scan, validation, and owner-triggered trialHeadChecks work end-to-end", async (t) => {
+  const f = await fixture({
+    files: {
+      "api/pyproject.toml": '[project]\nname = "demo"\n',
+      "api/app.py": "def add(a, b):\n    return a + b\n",
+      "api/tests/test_app.py": "assert 1 + 1 == 2\n",
+      ".github/workflows/ci.yml": "name: CI\non: [push]\n",
+      ".peekumi.json": JSON.stringify({
+        version: 1,
+        groups: { api: ["api/**"] },
+        rules: [
+          {
+            id: "api-self",
+            from: "api",
+            to: ["api"],
+            kinds: ["inherits"],
+            message: "Keep API flat.",
+          },
+        ],
+      }),
+    },
+  });
+  t.after(() => f.close());
+
+  // 1. Instant deterministic scan reports missing checks, existing rules, and recommended kinds.
+  const scanResp = await f.req(`/api/checks/proposal?head=${f.sha}`);
+  assert.equal(scanResp.scan.hasChecks, false);
+  assert.equal(scanResp.scan.hasRules, true);
+  assert.match(scanResp.scan.summary, /Python/);
+  assert.match(scanResp.scan.summary, /1 CI workflow/);
+  const recIds = scanResp.scan.kinds
+    .filter((k) => k.recommended)
+    .map((k) => k.id);
+  assert.ok(recIds.includes("unit_tests"));
+  assert.ok(recIds.includes("coverage_crap"));
+
+  // 2. Live check schema validation catches invalid configs and accepts valid ones.
+  const valid = await f.req("/api/checks/validate", {
+    item: {
+      id: "api-unit",
+      name: "API unit",
+      command: ["python3", "-c", "assert 1"],
+    },
+  });
+  assert.equal(valid.valid, true);
+  const invalid = await f.req("/api/checks/validate", {
+    item: { id: "INVALID ID", name: "Bad", command: ["python3"] },
+  });
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.error);
+
+  // 3. Commit a branch that adds checks to .peekumi.json while start still has none.
+  await git(f.dir, "checkout", "-qb", "peekumi/add-checks", f.sha);
+  await writeFile(
+    path.join(f.dir, ".peekumi.json"),
+    JSON.stringify({
+      version: 1,
+      groups: { api: ["api/**"] },
+      rules: [
+        {
+          id: "api-self",
+          from: "api",
+          to: ["api"],
+          kinds: ["inherits"],
+          message: "Keep API flat.",
+        },
+      ],
+      checks: {
+        items: [
+          {
+            id: "api-unit",
+            name: "API unit tests",
+            command: ["python3", "api/tests/test_app.py"],
+          },
+        ],
+      },
+    }),
+  );
+  await git(f.dir, "add", ".peekumi.json");
+  await git(f.dir, "commit", "-qm", "Add sandboxed checks");
+  const head = (await git(f.dir, "rev-parse", "HEAD")).toString().trim();
+  await git(f.dir, "checkout", "-q", "main");
+
+  // Normal verification without trialHeadChecks stays blocked because start has no checks.
+  const blockedStart = await f.req("/api/verify/runs", { start: f.sha, head });
+  const blockedDone = await waitFor(async () => {
+    const r = await f.req(`/api/verify/runs/${blockedStart.id}`);
+    return r.state !== "running" && r;
+  });
+  assert.equal(blockedDone.state, "blocked");
+  assert.match(blockedDone.reason, /has no checks section/);
+
+  // Explicit owner-triggered trialHeadChecks runs head's checks inside the sandbox and marks provenance.
+  const trialStart = await f.req("/api/verify/runs", {
+    start: f.sha,
+    head,
+    trialHeadChecks: true,
+  });
+  const trialDone = await waitFor(async () => {
+    const r = await f.req(`/api/verify/runs/${trialStart.id}`);
+    return r.state !== "running" && r;
+  });
+  assert.equal(trialDone.state, "passed");
+  assert.equal(trialDone.configSource, "trial-head");
+  assert.equal(trialDone.configCommit, head);
+  assert.equal(trialDone.checks[0].observed, "passed");
+
+  // Combining trialHeadChecks with configRef fails closed.
+  const badCombo = await f.req("/api/verify/runs", {
+    start: f.sha,
+    head,
+    configRef: "main",
+    trialHeadChecks: true,
+  });
+  const badDone = await waitFor(async () => {
+    const r = await f.req(`/api/verify/runs/${badCombo.id}`);
+    return r.state !== "running" && r;
+  });
+  assert.equal(badDone.state, "blocked");
+});

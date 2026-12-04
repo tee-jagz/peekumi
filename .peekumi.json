@@ -48,6 +48,7 @@
       "frontend/pwa.js",
       "frontend/fixes.js",
       "frontend/audit.js",
+      "frontend/checks.js",
       "frontend/notify.js"
     ],
     "product": ["backend/**", "frontend/**"],
@@ -56,6 +57,7 @@
     "backend-services": [
       "backend/ask.rs",
       "backend/audit.rs",
+      "backend/check_proposals.rs",
       "backend/fix_proposals.rs",
       "backend/pull_requests.rs",
       "backend/sessions.rs"

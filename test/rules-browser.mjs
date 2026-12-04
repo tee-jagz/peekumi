@@ -69,7 +69,7 @@ try {
       );
       assert.equal(
         await note.locator("li").first().innerText(),
-        "ui-no-db: ui/view.py → db/store.py",
+        "view.py imports store.py — The UI goes through services",
       );
       await page.screenshot({
         path: `test-results/rules-task-${viewport.width}.png`,
@@ -92,11 +92,11 @@ try {
       await summary.click();
       assert.match(
         await page.locator(".rule-summary .rule-added").first().innerText(),
-        /ui-no-db: ui\/view\.py → db\/store\.py \(imports\)/,
+        /view\.py imports store\.py — The UI goes through services/,
       );
       assert.match(
         await page.locator(".rule-summary .rule-coverage").first().innerText(),
-        /^ui-no-db: checked \d+, broke 1, unresolved \d+$/,
+        /^The UI goes through services: 1 break across \d+ checked links?/,
       );
 
       // The card that breaks the rule counts its breaks in its own row (no badge), and the
@@ -111,7 +111,7 @@ try {
       const line = page.locator("#reviewScope .review-breaks");
       assert.match(
         await line.innerText(),
-        /^Breaks ui-no-db · 1 import of store\.py/,
+        /^1 import of store\.py · The UI goes through services/,
       );
       // Fix beside the line writes the change from the rule and the break into the map's
       // composer, for the owner to edit and add.

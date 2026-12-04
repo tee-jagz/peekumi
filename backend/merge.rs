@@ -170,6 +170,8 @@ impl Workflow {
         // Latest sandboxed verification run for this exact start and head, when available.
         status["verification"] =
             crate::verify::latest_for(&self.state, &start, &head).unwrap_or(Value::Null);
+        status["startHasChecks"] = json!(crate::verify::has_checks_at(&self.repo, &start));
+        status["headHasChecks"] = json!(crate::verify::has_checks_at(&self.repo, &head));
         if self
             .git(&["merge-base", "--is-ancestor", &head, &target_sha])
             .is_ok()

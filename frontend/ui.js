@@ -1913,15 +1913,26 @@ export function RuleCheck({ check, loading = false, actions = [] }) {
         h(
           "ul",
           {},
-          (check.added || [])
-            .slice(0, 5)
-            .map((b) =>
-              h(
-                "li",
-                {},
-                `${b.rule}: ${b.source?.path || ""} → ${b.target?.path || ""}`,
-              ),
-            ),
+          (check.added || []).slice(0, 5).map((b) => {
+            const from = (b.source?.path || "").split("/").pop() || "";
+            const toFile = (b.target?.path || "").split("/").pop() || "";
+            const to = b.target?.symbol
+              ? `${b.target.symbol} in ${toFile}`
+              : toFile;
+            const verb =
+              {
+                calls: "calls",
+                imports: "imports",
+                implements: "implements",
+                inherits: "inherits from",
+              }[b.kind] || "depends on";
+            const why = (b.message || "").trim().replace(/\.$/, "");
+            return h(
+              "li",
+              {},
+              why ? `${from} ${verb} ${to} — ${why}` : `${from} ${verb} ${to}`,
+            );
+          }),
           count > 5 && h("li", {}, `and ${count - 5} more`),
         ),
       check?.uncommitted && h("p", {}, "Uncommitted changes are not checked."),

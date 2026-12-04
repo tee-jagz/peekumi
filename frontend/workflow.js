@@ -49,6 +49,16 @@ const states = {
   unreported: "Not done",
 };
 const active = (r) => ["starting", "running", "interrupted"].includes(r.status);
+const shortFile = (path = "") => path.split("/").pop() || path;
+const kindVerb = (kind = "") =>
+  ({
+    calls: "calls",
+    imports: "imports",
+    implements: "implements",
+    inherits: "inherits from",
+  })[kind] || "depends on";
+const formatDuration = (ms) =>
+  ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 /** Short anchor for the one-line dock: file name plus declaration, never the full path. */
 const dockLabel = (a) =>
   [a.path?.split("/").at(-1) || "Repository", a.symbol || a.target]
@@ -56,10 +66,12 @@ const dockLabel = (a) =>
     .join(" · ");
 const label = (a) =>
   a.symbol
-    ? `${a.path} · ${a.symbol}`
+    ? `${a.symbol} in ${shortFile(a.path)}`
     : a.kind === "edge"
-      ? `${a.path} → ${a.target} · ${a.relationship}`
-      : a.path || "Repository";
+      ? `${shortFile(a.path)} ${kindVerb(a.relationship)} ${shortFile(a.target)}`
+      : a.path
+        ? shortFile(a.path)
+        : "Repository";
 
 /** An agent's error line in plain words: no "Error:" prefix, and each path shortened to its
  * file name, so no host path (a temporary folder, a home folder) reaches the screen. */
@@ -213,6 +225,8 @@ export function createWorkflow({
   showOnMap = async () => {},
   // Moves the map to a place that a session's message names, and keeps the session on screen.
   openPlace = async () => {},
+  // Opens the repository check onboarding sheet (checks.js).
+  openChecks = () => {},
   // The map's agent focus (focus.js), which shows where a run's agent is.
   focus = { set() {}, ownerMoved() {}, moving: () => false },
   // The session feature (session.js), which app.js gives here: one feature module never
@@ -1051,7 +1065,7 @@ export function createWorkflow({
           inspect(c.sha, c.sha, c.anchor),
         );
         anchor.classList.add("link-button");
-        anchor.title = `Open ${label(c.anchor)} · left on ${c.uncommitted ? "uncommitted changes" : c.sha.slice(0, 7)}, ${new Date(c.createdAt).toLocaleString()}`;
+        anchor.title = `Open ${c.anchor.path || label(c.anchor)} · left on ${c.uncommitted ? "uncommitted changes" : c.sha.slice(0, 7)}, ${new Date(c.createdAt).toLocaleString()}`;
         foot.append(anchor);
         // Inside a task its status line already says this, so only exceptions are labelled.
         if (!task || !["with_agent", "addressed"].includes(c.status)) {
@@ -1795,7 +1809,7 @@ export function createWorkflow({
       }
       return { key, ...crapChecks.get(key) };
     },
-    async start(r, prepare = false, configRef = null) {
+    async start(r, prepare = false, configRef = null, trialHeadChecks = false) {
       const start = mergeInfo?.start || r.start || r.base;
       const head = mergeInfo?.head || resultCommit(r);
       if (!start || !head) return;
@@ -1806,12 +1820,17 @@ export function createWorkflow({
           prepare,
           runId: r.id,
           ...(configRef ? { configRef } : {}),
+          ...(trialHeadChecks ? { trialHeadChecks: true } : {}),
         });
         crapChecks.delete(`${start}:${head}`);
         notice(
-          prepare
-            ? "Preparing and running checks in sandbox…"
-            : "Running checks in sandbox…",
+          trialHeadChecks
+            ? prepare
+              ? "Preparing and trial-running new checks in sandbox…"
+              : "Trial-running new checks in sandbox…"
+            : prepare
+              ? "Preparing and running checks in sandbox…"
+              : "Running checks in sandbox…",
         );
         setTimeout(() => notice(""), 3000);
         await refresh();
@@ -1922,13 +1941,12 @@ export function createWorkflow({
                 c.skipReason || c.detail,
                 !c.skipReason &&
                   !c.detail &&
-                  `expected ${c.expected || "pass"}`,
+                  !c.matched &&
+                  `Expected to ${c.expected || "pass"}`,
                 c.durationMs != null &&
                   observed !== "skipped" &&
-                  `${c.durationMs}ms`,
-                found.sandbox?.engine &&
-                  observed !== "skipped" &&
-                  found.sandbox.engine,
+                  formatDuration(c.durationMs),
+                found.sandbox?.engine && observed !== "skipped" && "in sandbox",
                 head &&
                   observed !== "skipped" &&
                   `at ${String(head).slice(0, 7)}`,
@@ -1964,42 +1982,72 @@ export function createWorkflow({
             onClick: () => verifyActions.sendFailureBack(r, found),
           }),
         );
+      const canTrialHead = Boolean(
+        mergeInfo?.headHasChecks &&
+        (!mergeInfo?.startHasChecks ||
+          (mergeInfo?.tamper?.config || []).length > 0),
+      );
+      const isTrial = found.configSource === "trial-head";
       if (found.state !== "running" && start && head) {
         const missingAtStart =
           found.state === "blocked" &&
           !found.configRef &&
+          !isTrial &&
           /has no checks section|No \.peekumi\.json configuration/i.test(
             found.reason || "",
           );
         const fallbackRef = r.targetBranch || "main";
         const activeRef = found.configRef || null;
         if (missingAtStart) {
-          actionButtons.push(
-            Button({
-              label: `Run checks from ${fallbackRef}`,
-              variant: "secondary",
-              onClick: () => verifyActions.start(r, false, fallbackRef),
-            }),
-          );
+          if (canTrialHead) {
+            actionButtons.push(
+              Button({
+                label: "Trial-run new checks in sandbox",
+                variant: "primary",
+                onClick: () => verifyActions.start(r, false, null, true),
+              }),
+              Button({
+                label: "Prepare and trial-run",
+                variant: "secondary",
+                onClick: () => verifyActions.start(r, true, null, true),
+              }),
+            );
+          } else {
+            actionButtons.push(
+              Button({
+                label: "Set up checks",
+                variant: "primary",
+                onClick: () => openChecks(),
+              }),
+              Button({
+                label: `Run checks from ${fallbackRef}`,
+                variant: "secondary",
+                onClick: () => verifyActions.start(r, false, fallbackRef),
+              }),
+            );
+          }
         } else {
           actionButtons.push(
             Button({
-              label: activeRef
-                ? `Run checks again (${activeRef})`
-                : "Run checks again",
+              label: isTrial
+                ? "Run trial checks again"
+                : activeRef
+                  ? `Run checks again (${activeRef})`
+                  : "Run checks again",
               variant: "secondary",
-              onClick: () => verifyActions.start(r, false, activeRef),
+              onClick: () => verifyActions.start(r, false, activeRef, isTrial),
             }),
           );
           if (
             found.manifestsChanged ||
-            found.limits?.notes?.some((n) => /--prepare/.test(n))
+            found.limits?.notes?.some((n) => /--prepare/.test(n)) ||
+            (isTrial && found.state === "blocked")
           )
             actionButtons.push(
               Button({
-                label: "Prepare and run",
+                label: isTrial ? "Prepare and trial-run" : "Prepare and run",
                 variant: "secondary",
-                onClick: () => verifyActions.start(r, true, activeRef),
+                onClick: () => verifyActions.start(r, true, activeRef, isTrial),
               }),
             );
         }
@@ -2039,24 +2087,69 @@ export function createWorkflow({
       );
     }
     if (!items.length) {
+      const canTrialHead = Boolean(
+        mergeInfo?.headHasChecks &&
+        (!mergeInfo?.startHasChecks ||
+          (mergeInfo?.tamper?.config || []).length > 0),
+      );
       items.push(
         EvidenceItem({
-          label: "Sandboxed tests",
+          label: canTrialHead ? "New checks in this task" : "Sandboxed tests",
           outcome: "Not run",
           tone: "open",
+          meta: canTrialHead
+            ? "Trial-run them in the sandbox before merging into main"
+            : mergeInfo?.startHasChecks === false
+              ? "No checks configured in .peekumi.json yet"
+              : undefined,
         }),
       );
-      if (start && head && !r.revisedBy && !r.applied)
-        items.push(
-          Actions(
-            {},
-            Button({
-              label: "Run checks",
-              variant: "secondary",
-              onClick: () => verifyActions.start(r, false),
-            }),
-          ),
-        );
+      if (start && head && !r.revisedBy && !r.applied) {
+        if (canTrialHead) {
+          items.push(
+            Actions(
+              {},
+              Button({
+                label: "Trial-run new checks in sandbox",
+                variant: "primary",
+                onClick: () => verifyActions.start(r, false, null, true),
+              }),
+              Button({
+                label: "Prepare and trial-run",
+                variant: "secondary",
+                onClick: () => verifyActions.start(r, true, null, true),
+              }),
+            ),
+          );
+        } else if (mergeInfo?.startHasChecks === false) {
+          items.push(
+            Actions(
+              {},
+              Button({
+                label: "Set up checks",
+                variant: "primary",
+                onClick: () => openChecks(),
+              }),
+              Button({
+                label: "Run checks",
+                variant: "secondary",
+                onClick: () => verifyActions.start(r, false),
+              }),
+            ),
+          );
+        } else {
+          items.push(
+            Actions(
+              {},
+              Button({
+                label: "Run checks",
+                variant: "secondary",
+                onClick: () => verifyActions.start(r, false),
+              }),
+            ),
+          );
+        }
+      }
     }
     items.push(...acceptanceControl(r));
     return { run: null, items };
@@ -2069,10 +2162,10 @@ export function createWorkflow({
     if (ac?.command?.length) {
       out.push(
         EvidenceItem({
-          label: `Acceptance: ${ac.command.join(" ")}`,
+          label: `Your check: ${ac.command.join(" ")}`,
           outcome: ac.expectFailOnStart ? "Fail → Pass" : "Must pass",
           tone: "quiet",
-          meta: `owner-only · #${String(ac.commandHash || "").slice(0, 8)}`,
+          meta: "Only you can edit this check",
         }),
       );
     }
@@ -2088,16 +2181,16 @@ export function createWorkflow({
         },
         Stack(
           TextField({
-            label: "Shell-free command (argv words)",
+            label: "Command to run (no shell pipes or &&)",
             value: cmdValue,
             placeholder: "node --test test/model.test.mjs",
-            help: "Runs inside Seatbelt; changing it clears prior approval.",
+            help: "Runs in an isolated sandbox. Changing it requires approving again.",
             onInput: (e) => {
               cmdValue = e.target.value;
             },
           }),
           Checkbox({
-            label: "Must fail on start commit (fail → pass)",
+            label: "Must fail before the change and pass after",
             checked: expectFail,
             onChange: (e) => {
               expectFail = e.target.checked;
@@ -2156,14 +2249,14 @@ export function createWorkflow({
         const measured = after?.state === "measured";
         items.push(
           EvidenceItem({
-            label: `${fn.path} · ${fn.name}`,
+            label: `${fn.name} in ${shortFile(fn.path)}`,
             outcome: measured
-              ? `CRAP ${Number(after.crap).toFixed(1)}${after.risky ? " risky" : ""}`
-              : "Not available",
+              ? `${after.risky ? "High risk" : "Low risk"} (CRAP ${Number(after.crap).toFixed(1)})`
+              : "Not measured",
             tone: measured ? (after.risky ? "bad" : "good") : "open",
             meta: measured
-              ? `${num(fn.before)} → ${num(after)} · ${Math.round((after.coverage || 0) * 100)}% cov · tap to focus`
-              : after?.reason || "No coverage run",
+              ? `${Math.round((after.coverage || 0) * 100)}% test coverage · was ${num(fn.before)}, now ${num(after)} · tap to view`
+              : after?.reason || "No test coverage recorded",
             onClick:
               start && head
                 ? () =>
@@ -2179,7 +2272,7 @@ export function createWorkflow({
       if (src?.state === "available")
         items.push(
           Note(
-            `Coverage: ${src.verifyRunId} (${src.checkId}) at ${String(src.commit || "").slice(0, 7)}`,
+            `Measured from sandboxed tests at ${String(src.commit || "").slice(0, 7)}`,
           ),
         );
     } else if (c.filesChanged > 0) {
@@ -2188,12 +2281,12 @@ export function createWorkflow({
       ].filter(Boolean);
       items.push(
         EvidenceItem({
-          label: "CRAP",
+          label: "Test risk score (CRAP)",
           outcome: "Not available",
           tone: "open",
           meta: langs.length
-            ? `${langs.join(", ")} · Python only`
-            : src?.reason || "No coverage run",
+            ? `Only measured for Python (changed: ${langs.join(", ")})`
+            : src?.reason || "No test coverage recorded",
         }),
       );
     }
@@ -2234,20 +2327,20 @@ export function createWorkflow({
       if (c.observed === "skipped")
         items.push(
           EvidenceItem({
-            label: `${c.name || c.id} skipped`,
+            label: `${c.name || c.id} did not run`,
             outcome: "Skipped",
             tone: "open",
-            meta: `${(c.paths || []).join(", ")} unmatched · never counts as passed`,
+            meta: "No matching files changed · skipped checks do not count as passing",
           }),
         );
     }
     for (const inlinePath of verifyRun?.inlineTestFiles || []) {
       items.push(
         EvidenceItem({
-          label: `Inline #[cfg(test)] edited · ${inlinePath}`,
-          outcome: "Inline test",
+          label: `Inline tests edited in ${shortFile(inlinePath)}`,
+          outcome: "Needs review",
           tone: "open",
-          meta: "fail-to-pass not run · tap to inspect on map",
+          meta: `${inlinePath} · could not confirm they failed before the fix · tap to inspect`,
           onClick:
             start && head
               ? () => inspect(start, head, { kind: "file", path: inlinePath })
@@ -2257,9 +2350,9 @@ export function createWorkflow({
     }
     const t = m.tamper;
     const kinds = {
-      tests: "Test edited",
-      ci: "CI edited",
-      config: "Rules/checks edited",
+      tests: ["Test file", "Test edited"],
+      ci: ["CI config", "CI edited"],
+      config: ["Rules or checks", "Config edited"],
     };
     const words = {
       A: "added",
@@ -2277,14 +2370,14 @@ export function createWorkflow({
         }),
       );
     else if (t)
-      for (const [kind, outcome] of Object.entries(kinds))
+      for (const [kind, [prefix, outcome]] of Object.entries(kinds))
         for (const f of t[kind] || [])
           items.push(
             EvidenceItem({
-              label: f.path,
+              label: `${prefix} ${words[f.status] || f.status}: ${shortFile(f.path)}`,
               outcome,
               tone: "open",
-              meta: `${words[f.status] || f.status} · tap to inspect on map`,
+              meta: `${f.path} · tap to inspect`,
               onClick:
                 start && head
                   ? () => inspect(start, head, { kind: "file", path: f.path })
@@ -2295,7 +2388,7 @@ export function createWorkflow({
     if (loose?.state === "unavailable")
       items.push(
         EvidenceItem({
-          label: "Loose files",
+          label: "Uncommitted agent files",
           outcome: "Unavailable",
           tone: "open",
           meta: loose.reason,
@@ -2304,21 +2397,22 @@ export function createWorkflow({
     else if (loose?.count)
       items.push(
         EvidenceItem({
-          label: `${plural(loose.count, "loose file")} uncommitted`,
-          outcome: "Not in head",
+          label: `${plural(loose.count, "uncommitted file")} left behind by the agent`,
+          outcome: "Not included",
           tone: "open",
+          meta: "Not part of the commits you are reviewing",
         }),
       );
     if (crapData && crapData.filesChanged > 0 && crapData.excludedFiles?.length)
       items.push(
         EvidenceItem({
-          label: `CRAP skipped ${crapData.excludedFiles.length} of ${crapData.filesChanged} files`,
+          label: `Test risk skipped ${crapData.excludedFiles.length} of ${crapData.filesChanged} changed files`,
           outcome: "Not covered",
           tone: "open",
-          meta: crapData.excludedFiles
+          meta: `Python only · ${crapData.excludedFiles
             .slice(0, 3)
-            .map((f) => `${f.path} (${f.language})`)
-            .join(", "),
+            .map((f) => shortFile(f.path))
+            .join(", ")}`,
         }),
       );
     if (check?.state === "not checked")
@@ -2391,11 +2485,16 @@ export function createWorkflow({
                           : `Waiting on you: approve ${short(head)}?`;
     const provChips = [
       start && head && { text: `${short(start)} → ${short(head)}` },
-      verify.run?.configCommit &&
-        verify.run.configCommit !== start && {
-          text: `checks from ${verify.run.configRef || "config"}@${short(verify.run.configCommit)}`,
-          tone: "open",
-        },
+      verify.run?.configSource === "trial-head"
+        ? {
+            text: `trial checks from ${short(verify.run.configCommit || head)}`,
+            tone: "open",
+          }
+        : verify.run?.configCommit &&
+          verify.run.configCommit !== start && {
+            text: `checks from ${verify.run.configRef || "config"}@${short(verify.run.configCommit)}`,
+            tone: "open",
+          },
     ].filter(Boolean);
     const hasSkippedOrInconc =
       (verify.run?.counts?.skipped || 0) > 0 ||
