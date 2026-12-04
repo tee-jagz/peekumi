@@ -29,6 +29,74 @@ pub fn run_for(
 ) -> Result<Vec<u8>> {
     run_env(program, args, cwd, input, limit, &[])
 }
+/// Resolves a bare executable name (such as `"node"` or `"python3"`) consistently across minimal
+/// non-login shells (agent hooks, launchd, cron) and interactive shells.
+///
+/// Paths containing a separator are returned unchanged so explicit paths (including intentionally
+/// missing paths in tests) are never overridden. Otherwise resolution checks, in order:
+/// 1. A bundled sibling next to the current Peekumi executable (e.g. `<prefix>/libexec/node`),
+/// 2. Entries in the current `PATH` environment variable,
+/// 3. Standard toolchain directories (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`,
+///    `~/.cargo/bin`, `/usr/bin`, `/bin`).
+pub fn resolve_executable(program: &str) -> String {
+    if program.is_empty() || program.contains('/') || program.contains('\\') {
+        return program.to_string();
+    }
+    let is_exec = |p: &Path| -> bool {
+        if !p.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            p.metadata()
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    };
+    // 1. Bundled sibling next to current Peekumi binary (e.g. libexec/node).
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(program);
+        if is_exec(&sibling) {
+            return sibling.to_string_lossy().into_owned();
+        }
+    }
+    // 2. Active PATH entries (preserves nvm, fnm, mise, conda, CI setup-node/setup-python).
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(program);
+            if is_exec(&candidate) {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    // 3. Standard macOS/Linux toolchain locations for minimal non-login shells.
+    let mut fallbacks: Vec<std::path::PathBuf> = vec![
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+        "/usr/bin".into(),
+        "/bin".into(),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = std::path::PathBuf::from(home);
+        fallbacks.insert(2, h.join(".local/bin"));
+        fallbacks.insert(3, h.join(".cargo/bin"));
+    }
+    for dir in fallbacks {
+        let candidate = dir.join(program);
+        if is_exec(&candidate) {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    program.to_string()
+}
+
 /// [`run_for`] with more environment variables for the child (`env`).
 pub fn run_env(
     program: &str,
@@ -38,7 +106,8 @@ pub fn run_env(
     limit: Duration,
     env: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> Result<Vec<u8>> {
-    let mut command = Command::new(program);
+    let resolved = resolve_executable(program);
+    let mut command = Command::new(&resolved);
     command
         .envs(env.iter().map(|(k, v)| (k, v)))
         .env_remove("PEEKUMI_TOKEN")

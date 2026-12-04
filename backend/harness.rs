@@ -53,22 +53,16 @@ fn default_node() -> String {
     {
         return n;
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let bundled = dir.join("node");
-        if bundled.is_file() {
-            return bundled.to_string_lossy().into_owned();
-        }
-    }
-    "node".to_string()
+    crate::process::resolve_executable("node")
 }
 
 fn default_python() -> String {
-    std::env::var("PEEKUMI_PYTHON")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "python3".to_string())
+    if let Ok(p) = std::env::var("PEEKUMI_PYTHON")
+        && !p.is_empty()
+    {
+        return p;
+    }
+    crate::process::resolve_executable("python3")
 }
 
 fn resolve_state_dir(repo: &Path, state_dir: &Path) -> PathBuf {
@@ -1271,8 +1265,60 @@ fn compact_crap_summary(c: &Value) -> Value {
     })
 }
 
+fn format_gap_lines(gaps: &[Value]) -> Vec<String> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for g in gaps {
+        let raw = g["reason"].as_str().unwrap_or("parser unavailable");
+        let short = raw.split(" · ").next().unwrap_or(raw).trim();
+        *counts.entry(short.to_string()).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .take(3)
+        .map(|(reason, n)| {
+            let label = format!("! {n} file{}: {reason}", if n == 1 { "" } else { "s" });
+            truncate_chars(&label, 36)
+        })
+        .collect()
+}
+
+fn format_warning_spot(warnings: &[Value]) -> String {
+    let names: Vec<String> = warnings
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter_map(|text| {
+            let start = text.find('"')? + 1;
+            let rest = &text[start..];
+            let end = rest.find('"')?;
+            Some(rest[..end].to_string())
+        })
+        .collect();
+    if warnings.len() == 1
+        && let Some(name) = names.first()
+    {
+        return truncate_chars(&format!("~ rule warn: {name}"), 36);
+    }
+    if !names.is_empty() {
+        let preview = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+        let extra = if names.len() > 2 {
+            format!(" +{}", names.len() - 2)
+        } else {
+            String::new()
+        };
+        return truncate_chars(
+            &format!("~ {} rule warns: {preview}{extra}", warnings.len()),
+            36,
+        );
+    }
+    format!(
+        "~ {} rule warning{}",
+        warnings.len(),
+        if warnings.len() == 1 { "" } else { "s" }
+    )
+}
+
 /// Mobile-first (≤ 36 chars wide) visual verification receipt combining sandboxed checks,
-/// static dependency rules, CRAP risk, and explicit blind spots.
+/// static dependency rules, secrets, CRAP risk, and explicit blind spots.
 pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     let v_state = record["state"].as_str().unwrap_or("blocked");
     let effective_rules = rules.or_else(|| record.get("rules").filter(|v| v.is_object()));
@@ -1290,6 +1336,11 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 .or_else(|| r["added"].as_array().map(|a| a.len() as u64))
         })
         .unwrap_or(0) as usize;
+    let head_gaps = effective_rules
+        .and_then(|r| r["limits"]["gaps"]["head"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let rules_degraded = !head_gaps.is_empty();
     let rules_configured = effective_rules.is_some()
         && rules_config_state != "not configured"
         && !(rules_state == "not checked" && rules_config_state != "invalid")
@@ -1308,6 +1359,8 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         "✗ FAIL"
     } else if v_state == "blocked" {
         "! BLOCKED"
+    } else if rules_degraded {
+        "! DEGRADED"
     } else if v_state == "skipped" {
         "~ SKIPPED"
     } else if v_state == "inconclusive" {
@@ -1420,6 +1473,14 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
             lines.push("RULES".to_string());
             lines.push("~ none configured".to_string());
         }
+        Some(_) if added_breaks == 0 && rules_degraded => {
+            lines.push("RULES  ! DEGRADED".to_string());
+            lines.push(format!(
+                "! {rule_count} rule{} · {} unparsed",
+                if rule_count == 1 { "" } else { "s" },
+                head_gaps.len()
+            ));
+        }
         Some(_) if added_breaks == 0 => {
             lines.push("RULES".to_string());
             if rule_count > 0 {
@@ -1517,6 +1578,9 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
             }
         }
+        if !head_gaps.is_empty() {
+            spots.extend(format_gap_lines(&head_gaps));
+        }
         let unanalysed = r["limits"]["unanalysed"].as_array().map_or(0, Vec::len);
         if unanalysed > 0 {
             spots.push(format!(
@@ -1524,12 +1588,10 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 if unanalysed == 1 { "" } else { "s" }
             ));
         }
-        let warnings = r["limits"]["warnings"].as_array().map_or(0, Vec::len);
-        if warnings > 0 {
-            spots.push(format!(
-                "~ {warnings} rule warning{}",
-                if warnings == 1 { "" } else { "s" }
-            ));
+        if let Some(warnings) = r["limits"]["warnings"].as_array()
+            && !warnings.is_empty()
+        {
+            spots.push(format_warning_spot(warnings));
         }
     }
     if let Some(c) = crap
@@ -1638,7 +1700,14 @@ pub fn format_rules_report(result: &Value) -> String {
     let unanalysed = result["limits"]["unanalysed"]
         .as_array()
         .map_or(0, Vec::len);
-    let warnings = result["limits"]["warnings"].as_array().map_or(0, Vec::len);
+    let head_gaps = result["limits"]["gaps"]["head"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let warnings = result["limits"]["warnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
 
     let badge = if added > 0 {
         "✗ FAIL"
@@ -1646,6 +1715,8 @@ pub fn format_rules_report(result: &Value) -> String {
         "! INVALID"
     } else if config_state == "not configured" {
         "~ NONE"
+    } else if !head_gaps.is_empty() {
+        "! DEGRADED"
     } else {
         "✓ PASS"
     };
@@ -1699,17 +1770,17 @@ pub fn format_rules_report(result: &Value) -> String {
     } else if unresolved > 0 {
         spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
     }
+    if !head_gaps.is_empty() {
+        spots.extend(format_gap_lines(&head_gaps));
+    }
     if unanalysed > 0 {
         spots.push(format!(
             "~ {unanalysed} file{} not analysed",
             if unanalysed == 1 { "" } else { "s" }
         ));
     }
-    if warnings > 0 {
-        spots.push(format!(
-            "~ {warnings} rule warning{}",
-            if warnings == 1 { "" } else { "s" }
-        ));
+    if !warnings.is_empty() {
+        spots.push(format_warning_spot(&warnings));
     }
     lines.push(String::new());
     lines.push("BLIND SPOTS".to_string());
@@ -2692,6 +2763,58 @@ mod tests {
         assert!(
             legacy_text.contains("RULES\n~ not checked"),
             "{legacy_text}"
+        );
+
+        // Parser failures in scope must NEVER print a false-green PASS
+        let degraded = json!({
+            "id": "vdegraded",
+            "state": "passed",
+            "start": "aaaaaaa000000000000000000000000000000000",
+            "head": "bbbbbbb000000000000000000000000000000000",
+            "configCommit": "aaaaaaa000000000000000000000000000000000",
+            "sandbox": { "engine": "seatbelt" },
+            "checks": [],
+            "rules": {
+                "state": "limited",
+                "configState": "evaluated",
+                "ruleCount": 24,
+                "addedCount": 0,
+                "added": [],
+                "limits": {
+                    "unresolved": 0,
+                    "unanalysed": [],
+                    "warnings": ["Rule \"service-worker-standalone\" checked no relationship. Check its groups and kinds."],
+                    "gaps": {
+                        "start": [],
+                        "head": [
+                            {"path": "frontend/app.js", "reason": "TypeScript unavailable · file-level analysis"},
+                            {"path": "frontend/ui.js", "reason": "TypeScript unavailable · file-level analysis"}
+                        ]
+                    }
+                }
+            }
+        });
+        let degraded_text = format_receipt(&degraded, None);
+        assert!(
+            degraded_text.contains("PEEKUMI  ! DEGRADED"),
+            "{degraded_text}"
+        );
+        assert!(!degraded_text.contains("✓ PASS"), "{degraded_text}");
+        assert!(
+            degraded_text.contains("RULES  ! DEGRADED\n! 24 rules · 2 unparsed"),
+            "{degraded_text}"
+        );
+        assert!(
+            degraded_text.contains("! 2 files: TypeScript unavailable"),
+            "{degraded_text}"
+        );
+        assert!(
+            degraded_text.contains("~ rule warn: service-worker-"),
+            "{degraded_text}"
+        );
+        assert_eq!(
+            crate::process::resolve_executable("/nonexistent/python"),
+            "/nonexistent/python"
         );
     }
 }
