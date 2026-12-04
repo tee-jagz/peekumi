@@ -681,6 +681,10 @@ fn run_sandboxed(
             "/proc",
             "--dev",
             "/dev",
+            "--perms",
+            "0555",
+            "--dir",
+            "/tmp",
             "--bind",
         ])
         .arg(src)
