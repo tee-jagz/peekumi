@@ -652,7 +652,30 @@ impl Rules {
                         unresolved += 1;
                     }
                 }
-                if checked == 0 {
+                let rule_matches_files = match rule["from"].as_str() {
+                    Some(from) => {
+                        let from_hit = paths.iter().any(|p| self.has(from, p));
+                        let target_key = if rule["to"].is_array() { "to" } else { "only" };
+                        let target_groups = Self::names(rule, target_key);
+                        let target_hit = !target_groups.is_empty()
+                            && target_groups
+                                .iter()
+                                .any(|g| paths.iter().any(|p| self.has(g, p)));
+                        from_hit && target_hit
+                    }
+                    None => {
+                        Self::names(rule, "layers")
+                            .iter()
+                            .filter(|g| paths.iter().any(|p| self.has(g, p)))
+                            .count()
+                            >= 2
+                    }
+                };
+                let allows_zero_edges = rule["from"].is_string()
+                    && rule_matches_files
+                    && unresolved == 0
+                    && Self::names(rule, "kinds").contains(&"imports");
+                if checked == 0 && !allows_zero_edges {
                     warnings.push(format!(
                         "Rule \"{}\" checked no relationship. Check its groups and kinds.",
                         rule["id"].as_str().unwrap_or("")
@@ -1009,6 +1032,29 @@ mod tests {
                 .any(|w| w.contains("\"dead\" checked no relationship"))
         );
         assert_eq!(warnings.len(), 2);
+
+        // A valid isolation rule whose matched files simply have zero imports produces no warning,
+        // while an unresolved-only rule (checked == 0, unresolved > 0) still warns.
+        let iso = parse(
+            r#"{"version":1,"groups":{"sw":["frontend/sw.js"],"fe":["frontend/**"],"dyn":["dyn/**"]},
+            "rules":[{"id":"sw-standalone","from":"sw","to":["fe"],"kinds":["imports","calls"]},
+                     {"id":"dyn-only","from":"dyn","to":["fe"],"kinds":["imports"]}]}"#,
+        )
+        .unwrap();
+        let mut iso_rels = vec![relation("dyn/x.js", "mystery", "unresolved")];
+        iso.apply(&mut iso_rels);
+        let (_, iso_warnings) = iso.coverage(
+            &iso_rels,
+            &["frontend/sw.js", "frontend/app.js", "dyn/x.js"],
+        );
+        assert!(
+            !iso_warnings.iter().any(|w| w.contains("sw-standalone")),
+            "Zero-import standalone file should not false-warn: {iso_warnings:?}"
+        );
+        assert!(
+            iso_warnings.iter().any(|w| w.contains("dyn-only")),
+            "Unresolved-only rule must still warn: {iso_warnings:?}"
+        );
     }
 
     #[test]
