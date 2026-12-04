@@ -1570,6 +1570,11 @@ fn main() -> Result<()> {
             args.remove(1);
             harness::init_cli(args);
         }
+        Some("receipt") => {
+            let mut args: Vec<String> = std::env::args().collect();
+            args.remove(1);
+            harness::receipt_cli(args);
+        }
         _ => {}
     }
     tokio::runtime::Builder::new_multi_thread()

@@ -65,6 +65,8 @@ peekumi verify
 peekumi rules check
 peekumi crap
 peekumi hook
+peekumi hook --claude-stop   # Claude Code Stop hook JSON (blocks on fail, prints receipt on pass)
+peekumi receipt [id]         # re-display latest or specific persisted receipt (--full for logs)
 
 # Explicit commit pair
 peekumi verify --start main --head HEAD --prepare --json
@@ -90,6 +92,7 @@ claude mcp add peekumi -- peekumi mcp /path/to/repo
 ```
 
 Exposed tools:
+- `verify_all`: run OS-sandboxed checks and static dependency rules together, returning Peekumi's compact visual receipt first plus structured JSON.
 - `verify_changes`: run OS-sandboxed checks against uncommitted working-tree edits or `start..head` using trusted committed `.peekumi.json`.
 - `check_rules`: evaluate static dependency rules and blind spots on uncommitted edits or `start..head`.
 - `propose_rule` / `propose_check`: validate and trial a candidate rule or check against the real code graph and persist it as a pending proposal (never mutates `.peekumi.json`).

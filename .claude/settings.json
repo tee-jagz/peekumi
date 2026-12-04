@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "peekumi hook ."
+            "command": "peekumi hook . --claude-stop"
           }
         ]
       }

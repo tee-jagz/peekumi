@@ -220,6 +220,50 @@ test("iterative working-tree verify & hook gate run in sandbox without commits a
   assert.equal(brokenRuleHook.json.state, "failed");
   assert.equal(brokenRuleHook.json.verify.state, "passed");
   assert.equal(brokenRuleHook.json.rules.added.length, 1);
+  assert.match(brokenRuleHook.json.receipt, /PEEKUMI\s+✗ FAIL/);
+  assert.match(brokenRuleHook.json.receipt, /└─\(imports\)─✗▶ db\/store\.py/);
+  assert.match(brokenRuleHook.json.receipt, /BLIND SPOTS/);
+
+  // --claude-stop emits decision: "block" JSON on failure
+  const claudeStopFail = runCli([
+    "hook",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+    "--claude-stop",
+  ]);
+  assert.equal(claudeStopFail.status, 0);
+  assert.equal(claudeStopFail.json.decision, "block");
+  assert.match(claudeStopFail.json.reason, /PEEKUMI\s+✗ FAIL/);
+
+  // Restore valid ui/view.py -> --claude-stop emits systemMessage with PASS receipt
+  await writeFile(
+    path.join(repo.dir, "ui/view.py"),
+    "def render():\n    return 1\n",
+  );
+  const claudeStopPass = runCli([
+    "hook",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+    "--claude-stop",
+  ]);
+  assert.equal(claudeStopPass.status, 0);
+  assert.equal(claudeStopPass.json.decision, undefined);
+  assert.match(claudeStopPass.json.systemMessage, /PEEKUMI\s+✓ PASS/);
+  assert.match(claudeStopPass.json.systemMessage, /BLIND SPOTS/);
+
+  // peekumi receipt displays the latest persisted receipt cleanly
+  const latestReceipt = runCli([
+    "receipt",
+    "--dir",
+    repo.dir,
+    "--state-dir",
+    repo.state,
+  ]);
+  assert.equal(latestReceipt.status, 0, latestReceipt.stderr);
+  assert.match(latestReceipt.stdout, /PEEKUMI\s+✓ PASS/);
+  assert.match(latestReceipt.stdout, /receipt: v/);
 });
 
 test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and history over stdio without running the PWA", async (t) => {
@@ -338,6 +382,7 @@ test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and hist
   assert.equal(byId.get(1).result.serverInfo.name, "peekumi-harness");
   const toolNames = byId.get(2).result.tools.map((tool) => tool.name);
   for (const expected of [
+    "verify_all",
     "verify_changes",
     "check_rules",
     "propose_rule",
@@ -354,14 +399,16 @@ test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and hist
   const parseTool = (id) => {
     const res = byId.get(id).result;
     assert.notEqual(res.isError, true, res.content?.[0]?.text);
-    return JSON.parse(res.content[0].text);
+    return JSON.parse(res.content.at(-1).text);
   };
 
-  // verify_changes verified uncommitted working tree cleanly
+  // verify_changes returns the visual receipt as content[0] and JSON as content[1]
+  assert.equal(byId.get(3).result.content.length, 2);
+  assert.match(byId.get(3).result.content[0].text, /PEEKUMI\s+✓ PASS/);
   const verified = parseTool(3);
   assert.equal(verified.state, "passed");
   assert.equal(verified.headIsWorktree, true);
-  assert.match(verified.report, /Peekumi verify: passed/);
+  assert.match(verified.report, /PEEKUMI\s+✓ PASS/);
 
   // check_rules succeeded with 0 added breaks
   const rulesRes = parseTool(4);

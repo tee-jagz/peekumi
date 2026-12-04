@@ -467,19 +467,30 @@ impl Harness {
                     .to_string()
             }
         );
-        let report = format!(
-            "{}\n{}",
-            verify_rec["report"].as_str().unwrap_or(""),
-            rules_rec["report"].as_str().unwrap_or(""),
-        );
+        let report = format_receipt(&verify_rec, Some(&rules_rec));
         Ok(json!({
             "state": state,
             "exitCode": exit_code,
             "summary": summary,
             "report": report,
+            "receipt": report,
             "verify": verify_rec,
             "rules": rules_rec,
         }))
+    }
+
+    /// Reads one persisted verification receipt by ID (or the latest run when `id` is `None`).
+    pub fn read_receipt(&self, id: Option<&str>) -> Result<Value> {
+        let mut record = if let Some(run_id) = id.filter(|s| !s.is_empty()) {
+            verify::read_run(&self.state, run_id)?
+        } else {
+            verify::list_runs_filtered(&self.state, None, None, None)?
+                .into_iter()
+                .next()
+                .context("No verification receipts found in this state directory")?
+        };
+        record["report"] = json!(format_receipt(&record, None));
+        Ok(record)
     }
 
     /// Read-only repository scan: detects stack, manifests, CI workflows, existing setup status,
@@ -621,7 +632,7 @@ impl Harness {
                 if !doc["hooks"]["Stop"].is_array() {
                     doc["hooks"]["Stop"] = json!([]);
                 }
-                let hook_cmd = format!("{cli_cmd} hook .");
+                let hook_cmd = format!("{cli_cmd} hook . --claude-stop");
                 doc["hooks"]["Stop"].as_array_mut().unwrap().push(json!({
                     "hooks": [{
                         "type": "command",
@@ -636,9 +647,11 @@ impl Harness {
                     )?;
                 }
                 actions.push(if opts.dry_run {
-                    "Would add `peekumi hook .` Stop hook in `.claude/settings.json`".to_string()
+                    "Would add `peekumi hook . --claude-stop` Stop hook in `.claude/settings.json`"
+                        .to_string()
                 } else {
-                    "Added `peekumi hook .` Stop hook in `.claude/settings.json`".to_string()
+                    "Added `peekumi hook . --claude-stop` Stop hook in `.claude/settings.json`"
+                        .to_string()
                 });
             }
         }
@@ -867,54 +880,379 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
     cfg
 }
 
-/// Concise, plain-English verification receipt suitable for agent replies and terminal output.
-pub fn format_verify_report(record: &Value) -> String {
-    let state = record["state"].as_str().unwrap_or("blocked");
-    let summary = record["summary"].as_str().unwrap_or("");
+fn format_comma(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn format_duration_short(ms: u64) -> String {
+    if ms < 100 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        let secs = ms / 1000;
+        format!("{}m{}s", secs / 60, secs % 60)
+    }
+}
+
+fn meter_bar(passed: usize, total: usize) -> String {
+    const WIDTH: usize = 12;
+    let filled = ((passed * WIDTH) + (total / 2))
+        .checked_div(total)
+        .unwrap_or(0)
+        .min(WIDTH);
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(WIDTH - filled))
+}
+
+fn short_check_name(check: &Value) -> String {
+    let raw = check["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| check["id"].as_str())
+        .unwrap_or("Check");
+    let compact = match raw {
+        "Prettier formatting" => "Prettier",
+        "UI components lint" => "UI lint",
+        "JavaScript unit tests" => "JS tests",
+        "Rust format" => "Rust fmt",
+        "Rust unit tests" => "Rust tests",
+        other => other,
+    };
+    let chars: Vec<char> = compact.chars().collect();
+    if chars.len() <= 14 {
+        compact.to_string()
+    } else {
+        format!("{}…", chars[..13].iter().collect::<String>())
+    }
+}
+
+fn extract_count_after(text: &str, needle: &str) -> Option<u64> {
+    for line in text.lines().rev() {
+        if let Some(pos) = line.find(needle) {
+            let before = line[..pos].trim_end();
+            let digits: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                let num: String = digits.chars().rev().collect();
+                if let Ok(v) = num.parse::<u64>() {
+                    return Some(v);
+                }
+            }
+            let after = line[pos + needle.len()..].trim_start();
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse::<u64>() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn first_error_snippet(output: &str) -> Option<String> {
+    let skip_prefixes = [
+        "Compiling ",
+        "Checking ",
+        "Finished ",
+        "Running ",
+        "warning: build failed",
+        "(node:",
+        "(Use `node",
+    ];
+    let pick = output
+        .lines()
+        .map(str::trim)
+        .find(|l| {
+            !l.is_empty()
+                && !skip_prefixes.iter().any(|p| l.starts_with(p))
+                && (l.starts_with("error")
+                    || l.starts_with("Error")
+                    || l.starts_with("AssertionError")
+                    || l.starts_with("FAIL")
+                    || l.starts_with("✖")
+                    || l.contains("FAILED")
+                    || l.contains("not ok"))
+        })
+        .or_else(|| {
+            output
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !skip_prefixes.iter().any(|p| l.starts_with(p)))
+        })?;
+    let chars: Vec<char> = pick.chars().collect();
+    if chars.len() <= 32 {
+        Some(pick.to_string())
+    } else {
+        Some(format!("{}…", chars[..31].iter().collect::<String>()))
+    }
+}
+
+fn check_signal(check: &Value) -> (String, Option<String>) {
+    let obs = check["observed"].as_str().unwrap_or("unknown");
+    let matched = check["matched"] == true;
+    let out = check["output"].as_str().unwrap_or("");
+    let id = check["id"].as_str().unwrap_or("");
+
+    if obs == "skipped" {
+        return ("0 matched".into(), None);
+    }
+    if obs == "weak_test" {
+        return ("passed base".into(), None);
+    }
+    if obs == "inconclusive" {
+        return ("inconclusive".into(), None);
+    }
+    if obs == "fail_to_pass" {
+        return ("fail->pass".into(), None);
+    }
+    if obs == "timed_out" {
+        return ("timeout".into(), first_error_snippet(out));
+    }
+    if obs == "blocked" {
+        return ("blocked".into(), first_error_snippet(out));
+    }
+    if !matched {
+        return ("failed".into(), first_error_snippet(out));
+    }
+
+    // Concise positive outcome hints derived directly from check output.
+    if let Some(n) = extract_count_after(out, " passed;")
+        .or_else(|| extract_count_after(out, "ℹ pass "))
+        .or_else(|| extract_count_after(out, " passed"))
+    {
+        return (format!("{n} passed"), None);
+    }
+    if out.contains("no new UI outside") {
+        return ("0 new debt".into(), None);
+    }
+    if out.contains("All matched files use Prettier")
+        || id.contains("fmt")
+        || id.contains("prettier")
+    {
+        return ("clean".into(), None);
+    }
+    if id.contains("clippy") {
+        return ("0 warnings".into(), None);
+    }
+    ("passed".into(), None)
+}
+
+/// Mobile-first (≤ 36 chars wide) visual verification receipt combining sandboxed checks,
+/// static dependency rules, and explicit blind spots.
+pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
+    let v_state = record["state"].as_str().unwrap_or("blocked");
+    let added_breaks = rules
+        .and_then(|r| r["added"].as_array())
+        .map_or(0, Vec::len);
+    let overall_failed = v_state == "failed" || added_breaks > 0;
+    let header_badge = if overall_failed {
+        "✗ FAIL"
+    } else if v_state == "blocked" {
+        "! BLOCKED"
+    } else if v_state == "skipped" {
+        "~ SKIPPED"
+    } else if v_state == "inconclusive" {
+        "? INCONCLUSIVE"
+    } else {
+        "✓ PASS"
+    };
+
+    let checks = record["checks"].as_array().cloned().unwrap_or_default();
+    let total = checks.len();
+    let passed = checks.iter().filter(|c| c["matched"] == true).count();
+    let skipped_names: Vec<String> = checks
+        .iter()
+        .filter(|c| c["observed"] == "skipped")
+        .map(short_check_name)
+        .collect();
+
+    let mut lines = Vec::new();
+    lines.push(format!("PEEKUMI  {header_badge}"));
+
+    let breaks_part = if rules.is_some() {
+        format!(
+            " · {added_breaks} break{}",
+            if added_breaks == 1 { "" } else { "s" }
+        )
+    } else {
+        String::new()
+    };
+    lines.push(format!(
+        "{} {passed}/{total}{breaks_part}",
+        meter_bar(passed, total)
+    ));
+
     let start = record["start"].as_str().unwrap_or("");
     let start_short = &start[..7.min(start.len())];
-    let head_label = if record["headIsWorktree"] == true {
-        "working-tree".to_string()
+    let head_part = if record["headIsWorktree"] == true {
+        let count = record["workingTreePaths"].as_array().map_or(0, Vec::len);
+        if count > 0 {
+            format!(
+                "working-tree ({count} file{})",
+                if count == 1 { "" } else { "s" }
+            )
+        } else {
+            "working-tree".to_string()
+        }
     } else {
         let h = record["head"].as_str().unwrap_or("");
         h[..7.min(h.len())].to_string()
     };
+    lines.push(format!("{start_short} -> {head_part}"));
+
+    let engine = record["sandbox"]["engine"].as_str().unwrap_or("sandbox");
     let cfg = record["configCommit"].as_str().unwrap_or("");
     let cfg_short = &cfg[..7.min(cfg.len())];
-    let mut lines = vec![format!(
-        "Peekumi verify: {state} — {summary} ({start_short} → {head_label}, checks from {cfg_short})"
-    )];
-    if let Some(reason) = record["reason"].as_str() {
-        lines.push(format!("Reason: {reason}"));
+    lines.push(format!("{engine} · cfg {cfg_short}"));
+
+    if let Some(reason) = record["reason"].as_str()
+        && !reason.is_empty()
+    {
+        lines.push(String::new());
+        lines.push(format!("REASON: {reason}"));
+    }
+
+    if !checks.is_empty() {
+        lines.push(String::new());
+        lines.push("CHECKS".to_string());
+        for c in &checks {
+            let obs = c["observed"].as_str().unwrap_or("unknown");
+            let mark = if c["matched"] == true {
+                "✓"
+            } else if obs == "skipped" {
+                "~"
+            } else if obs == "blocked" {
+                "!"
+            } else {
+                "✗"
+            };
+            let name = short_check_name(c);
+            let time_col = if obs == "skipped" {
+                "skip".to_string()
+            } else if obs == "weak_test" {
+                "weak".to_string()
+            } else {
+                format_duration_short(c["durationMs"].as_u64().unwrap_or(0))
+            };
+            let (signal, detail) = check_signal(c);
+            lines.push(format!("{mark} {name:<14} {time_col:>5}  {signal}"));
+            if let Some(err) = detail {
+                lines.push(format!("  └ {err}"));
+            }
+        }
+    }
+
+    if let Some(r) = rules {
+        lines.push(String::new());
+        if added_breaks == 0 {
+            lines.push("RULES".to_string());
+            lines.push("✓ 0 added breaks".to_string());
+        } else {
+            lines.push(format!(
+                "RULES  ({added_breaks} break{})",
+                if added_breaks == 1 { "" } else { "s" }
+            ));
+            for b in r["added"].as_array().into_iter().flatten().take(5) {
+                let src = b["source"]["path"].as_str().unwrap_or("");
+                let dst = b["target"]["path"].as_str().unwrap_or("");
+                let kind = b["kind"].as_str().unwrap_or("uses");
+                let rule_id = b["rule"].as_str().unwrap_or("rule");
+                lines.push(src.to_string());
+                lines.push(format!("  └─({kind})─✗▶ {dst}"));
+                lines.push(format!("     rule: {rule_id}"));
+            }
+        }
+    }
+
+    // BLIND SPOTS — always shown so unverified areas stay explicit.
+    let mut spots = Vec::new();
+    if let Some(r) = rules {
+        let unresolved = r["limits"]["unresolved"].as_u64().unwrap_or(0);
+        if unresolved > 0 {
+            spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
+        }
+        let unanalysed = r["limits"]["unanalysed"].as_array().map_or(0, Vec::len);
+        if unanalysed > 0 {
+            spots.push(format!(
+                "~ {unanalysed} file{} not analysed",
+                if unanalysed == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    if !skipped_names.is_empty() {
+        spots.push(format!(
+            "~ {} skipped ({})",
+            skipped_names.len(),
+            skipped_names.join(", ")
+        ));
     }
     if record["configChanged"] == true {
-        lines.push(
-            "Note: .peekumi.json changed in these edits; checks ran from the trusted base commit."
-                .to_string(),
-        );
+        spots.push("! config changed (.peekumi.json)".to_string());
     }
-    if let Some(checks) = record["checks"].as_array() {
-        for c in checks {
-            let obs = c["observed"].as_str().unwrap_or("unknown");
-            let name = c["name"]
-                .as_str()
-                .unwrap_or(c["id"].as_str().unwrap_or("check"));
-            let ms = c["durationMs"].as_u64().unwrap_or(0);
-            lines.push(format!("  - {name}: {obs} ({ms}ms)"));
-        }
+    if let Some(tests) = record["tamper"]["tests"].as_array()
+        && !tests.is_empty()
+    {
+        let first = tests[0].as_str().unwrap_or("");
+        let extra = if tests.len() > 1 {
+            format!(" +{}", tests.len() - 1)
+        } else {
+            String::new()
+        };
+        spots.push(format!("! tests edited: {first}{extra}"));
+    }
+    if let Some(ci) = record["tamper"]["ci"].as_array()
+        && !ci.is_empty()
+    {
+        let first = ci[0].as_str().unwrap_or("");
+        let extra = if ci.len() > 1 {
+            format!(" +{}", ci.len() - 1)
+        } else {
+            String::new()
+        };
+        spots.push(format!("! CI edited: {first}{extra}"));
     }
     if let Some(inline) = record["inlineTestFiles"].as_array()
         && !inline.is_empty()
     {
-        lines.push(format!(
-            "Blind spot: inline Rust tests edited in {} file(s) (not isolated by standalone fail-to-pass).",
-            inline.len()
+        spots.push(format!(
+            "~ inline rust tests: {} file{}",
+            inline.len(),
+            if inline.len() == 1 { "" } else { "s" }
         ));
     }
+
+    lines.push(String::new());
+    lines.push("BLIND SPOTS".to_string());
+    if spots.is_empty() {
+        lines.push("✓ none detected".to_string());
+    } else {
+        lines.extend(spots);
+    }
+
+    if let Some(id) = record["id"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(String::new());
+        lines.push(format!("receipt: {id}"));
+    }
+
     lines.join("\n")
 }
 
-/// Concise, plain-English static dependency rule summary.
+/// Concise, mobile-first verification receipt suitable for agent replies and terminal output.
+pub fn format_verify_report(record: &Value) -> String {
+    format_receipt(record, None)
+}
+
+/// Concise, mobile-first static dependency rule summary.
 pub fn format_rules_report(result: &Value) -> String {
     let state = result["state"].as_str().unwrap_or("not_checked");
     let added = result["added"].as_array().map_or(0, Vec::len);
@@ -923,16 +1261,25 @@ pub fn format_rules_report(result: &Value) -> String {
         .or_else(|| result["unresolved"].as_u64())
         .unwrap_or(0);
     let mut lines = vec![format!(
-        "Peekumi rules: {state} — {added} added break(s), {unresolved} unresolved link(s)"
+        "PEEKUMI RULES  {}",
+        if added > 0 { "✗ FAIL" } else { "✓ PASS" }
     )];
+    lines.push(format!(
+        "{state} · {added} break{} · {} unresolved",
+        if added == 1 { "" } else { "s" },
+        format_comma(unresolved)
+    ));
     if let Some(breaks) = result["added"].as_array() {
         for b in breaks.iter().take(10) {
+            lines.push(b["source"]["path"].as_str().unwrap_or("").to_string());
             lines.push(format!(
-                "  - [{}] {} → {} ({})",
-                b["rule"].as_str().unwrap_or("rule"),
-                b["source"]["path"].as_str().unwrap_or(""),
+                "  └─({})─✗▶ {}",
+                b["kind"].as_str().unwrap_or("uses"),
                 b["target"]["path"].as_str().unwrap_or(""),
-                b["kind"].as_str().unwrap_or(""),
+            ));
+            lines.push(format!(
+                "     rule: {}",
+                b["rule"].as_str().unwrap_or("rule")
             ));
         }
     }
@@ -942,6 +1289,21 @@ pub fn format_rules_report(result: &Value) -> String {
 /// MCP tool definitions exposed by `peekumi mcp`.
 pub fn mcp_tools() -> Value {
     json!([
+        {
+            "name": "verify_all",
+            "description": "Run both Peekumi OS-sandboxed verification checks and static dependency rules in one call against uncommitted working-tree edits (default) or start..head. Returns a compact mobile-first visual receipt first (quote it verbatim to the user) plus structured JSON.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "start": {"type": "string"},
+                    "head": {"type": "string"},
+                    "working_tree": {"type": "boolean"},
+                    "prepare": {"type": "boolean"},
+                    "config_ref": {"type": "string"}
+                },
+                "additionalProperties": false
+            }
+        },
         {
             "name": "verify_changes",
             "description": "Run Peekumi's OS-sandboxed verification checks against uncommitted working-tree edits (default) or an explicit commit pair. Checks always come from the trusted committed start commit (or an allowlisted config_ref), never from uncommitted edits. Returns a persisted receipt with check statuses, blind spots, and plain-English report.",
@@ -1096,6 +1458,7 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
             let empty = json!({});
             let args = if args.is_object() { args } else { &empty };
             let outcome = match name {
+                "verify_all" => harness.hook_gate(args),
                 "verify_changes" => harness.verify_changes(args),
                 "check_rules" => harness.check_rules(args),
                 "propose_rule" => harness.propose_rule(args),
@@ -1108,12 +1471,19 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
                 _ => Err(anyhow::anyhow!("Unknown tool \"{name}\"")),
             };
             Ok(match outcome {
-                Ok(value) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()),
-                    }],
-                }),
+                Ok(value) => {
+                    let json_text =
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+                    let mut content = Vec::new();
+                    if matches!(name, "verify_all" | "verify_changes" | "check_rules")
+                        && let Some(report) = value["report"].as_str()
+                        && !report.is_empty()
+                    {
+                        content.push(json!({ "type": "text", "text": report }));
+                    }
+                    content.push(json!({ "type": "text", "text": json_text }));
+                    json!({ "content": content })
+                }
                 Err(e) => json!({
                     "isError": true,
                     "content": [{ "type": "text", "text": e.to_string() }],
@@ -1279,6 +1649,30 @@ struct HookCli {
     prepare: bool,
     #[arg(long)]
     config_ref: Option<String>,
+    #[arg(long)]
+    json: bool,
+    /// Emit Claude Code native Stop hook JSON (`systemMessage` on pass, `decision: "block"` on fail/blocked).
+    #[arg(long)]
+    claude_stop: bool,
+    #[arg(long, default_value = ".peekumi")]
+    state_dir: PathBuf,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "peekumi receipt",
+    about = "Display a persisted verification receipt (latest by default, or by receipt ID)"
+)]
+struct ReceiptCli {
+    /// Optional receipt ID (for example `v7a9c12e4f81a2b`). Defaults to the latest receipt.
+    id: Option<String>,
+    /// Repository directory (defaults to the current working directory).
+    #[arg(long, default_value = ".")]
+    dir: PathBuf,
+    /// Include full raw output for failed checks.
+    #[arg(long)]
+    full: bool,
+    /// Print the raw JSON receipt.
     #[arg(long)]
     json: bool,
     #[arg(long, default_value = ".peekumi")]
@@ -1556,15 +1950,32 @@ pub fn hook_cli(args: Vec<String>) -> ! {
     });
     match outcome {
         Ok(res) => {
+            let report = res["report"].as_str().unwrap_or("");
+            let code = res["exitCode"].as_i64().unwrap_or(2) as i32;
+            if opts.claude_stop {
+                let payload = if code == 0 {
+                    json!({ "systemMessage": report })
+                } else {
+                    json!({ "decision": "block", "reason": report })
+                };
+                println!("{}", payload);
+                std::process::exit(0);
+            }
             if opts.json {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
             } else {
-                println!("{}", res["report"].as_str().unwrap_or(""));
+                println!("{report}");
             }
-            let code = res["exitCode"].as_i64().unwrap_or(2) as i32;
             std::process::exit(code);
         }
         Err(e) => {
+            if opts.claude_stop {
+                println!(
+                    "{}",
+                    json!({ "decision": "block", "reason": format!("PEEKUMI  ! BLOCKED\n{e}") })
+                );
+                std::process::exit(0);
+            }
             if opts.json {
                 println!(
                     "{}",
@@ -1574,6 +1985,47 @@ pub fn hook_cli(args: Vec<String>) -> ! {
                 eprintln!("peekumi hook: blocked: {e}");
             }
             std::process::exit(2);
+        }
+    }
+}
+
+/// Entry point for `peekumi receipt [id] [--dir <path>] [--full] [--json]`.
+pub fn receipt_cli(args: Vec<String>) -> ! {
+    let opts = ReceiptCli::parse_from(args);
+    let outcome =
+        Harness::open(&opts.dir, &opts.state_dir).and_then(|h| h.read_receipt(opts.id.as_deref()));
+    match outcome {
+        Ok(res) => {
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                println!("{}", res["report"].as_str().unwrap_or(""));
+                if opts.full
+                    && let Some(checks) = res["checks"].as_array()
+                {
+                    for c in checks {
+                        if c["matched"] != true
+                            && let Some(out) = c["output"].as_str()
+                            && !out.trim().is_empty()
+                        {
+                            println!(
+                                "\n--- {} output ---\n{}",
+                                c["name"].as_str().unwrap_or(c["id"].as_str().unwrap_or("")),
+                                out.trim()
+                            );
+                        }
+                    }
+                }
+            }
+            std::process::exit(0);
+        }
+        Err(e) => {
+            if opts.json {
+                println!("{}", json!({ "error": e.to_string() }));
+            } else {
+                eprintln!("peekumi receipt: {e}");
+            }
+            std::process::exit(1);
         }
     }
 }

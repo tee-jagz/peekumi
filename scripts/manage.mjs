@@ -589,7 +589,11 @@ async function main() {
     await installAgentIntegration(binPath, join(root, "skills"));
     return;
   }
-  if (["verify", "mcp", "rules", "crap", "hook", "init"].includes(command)) {
+  if (
+    ["verify", "mcp", "rules", "crap", "hook", "init", "receipt"].includes(
+      command,
+    )
+  ) {
     const localLink = join(homedir(), ".local/bin/peekumi");
     const bundledBin = join(root, "bin/peekumi");
     const cliPath =
@@ -881,7 +885,7 @@ async function main() {
     return;
   }
   console.log(
-    "Peekumi setup\n  init [dir] [--hook] [--dry-run]  Bootstrap .peekumi.json, .gitignore & .mcp.json\n  verify | rules | crap | hook | mcp  Standalone verification harness (no PWA required)\n  setup-agent  Install ~/.local/bin/peekumi symlink and global agent SKILL.md\n  doctor\n  install|upgrade [directory]\n  repo add|remove <path> | repo list\n  port <port>\n  start | stop | restart | serve | status | logs\n  share [--tunnel tailscale]  Private Tailscale HTTPS access (default)\n  share --tunnel cloudflare  PUBLIC temporary HTTPS URL; downloads verified cloudflared, stays in foreground\n  pair [--read-only]     Print a private device pairing link\n  devices [revoke <id>]\n\nPEEKUMI_HOME (or the former STRATA_HOME) selects the private registry/state directory. Agents: read docs/SETUP.md.",
+    "Peekumi setup\n  init [dir] [--hook] [--dry-run]  Bootstrap .peekumi.json, .gitignore & .mcp.json\n  verify | rules | crap | hook | receipt | mcp  Standalone verification harness (no PWA required)\n  setup-agent  Install ~/.local/bin/peekumi symlink and global agent SKILL.md\n  doctor\n  install|upgrade [directory]\n  repo add|remove <path> | repo list\n  port <port>\n  start | stop | restart | serve | status | logs\n  share [--tunnel tailscale]  Private Tailscale HTTPS access (default)\n  share --tunnel cloudflare  PUBLIC temporary HTTPS URL; downloads verified cloudflared, stays in foreground\n  pair [--read-only]     Print a private device pairing link\n  devices [revoke <id>]\n\nPEEKUMI_HOME (or the former STRATA_HOME) selects the private registry/state directory. Agents: read docs/SETUP.md.",
   );
 }
 

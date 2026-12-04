@@ -19,12 +19,13 @@ Peekumi verifies uncommitted or committed Git changes in an OS sandbox (macOS Se
 
 ## 2. Iterative verification during development (no commit needed)
 
-- Call MCP tools `verify_changes` and `check_rules`, or run:
+- Call MCP tool `verify_all` (runs sandboxed checks + static dependency rules together), or `verify_changes` + `check_rules`, or run:
+  - `peekumi hook` — runs both sandboxed checks and static dependency rules and prints Peekumi's compact receipt (exit `0` pass, `1` fail/rule break, `2` blocked; add `--claude-stop` for Claude Code native Stop hook JSON).
   - `peekumi verify` — snapshots uncommitted edits privately and runs sandboxed checks against committed `HEAD` config.
   - `peekumi rules check` — checks static dependency rules on uncommitted edits.
-  - `peekumi hook` — runs both `verify` and `rules check` in one gate (exit `0` pass, `1` fail/rule break, `2` blocked).
+  - `peekumi receipt [id]` — prints the latest persisted receipt (or inspects a specific receipt ID, `--full` for failed check logs).
   - `peekumi crap` — reports before/after Python CRAP scores from sandboxed LCOV coverage.
-- Always report Peekumi's exact receipt to the user: state (`passed` / `failed` / `blocked` / `skipped`), check outcomes, blind spots (unresolved links, skipped checks, edited tests/CI), and whether `.peekumi.json` changed.
+- **Always quote Peekumi's verbatim receipt block** (including `CHECKS`, `RULES`, `BLIND SPOTS`, and `receipt: v...`) in a fenced code block in your final response to the user. Never paraphrase a blocked or failed receipt as passing.
 
 ## 3. Proposing new rules or checks (never weaken config)
 

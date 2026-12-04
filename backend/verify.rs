@@ -2505,40 +2505,7 @@ pub fn cli(args: Vec<String>) -> ! {
             serde_json::to_string_pretty(&record).unwrap_or_default()
         );
     } else {
-        let state = record["state"].as_str().unwrap_or("blocked");
-        let summary = record["summary"].as_str().unwrap_or("");
-        let start_short = &record["start"].as_str().unwrap_or("")
-            [..7.min(record["start"].as_str().unwrap_or("").len())];
-        let head_label = if record["headIsWorktree"] == true {
-            "working-tree".to_string()
-        } else {
-            let h = record["head"].as_str().unwrap_or("");
-            h[..7.min(h.len())].to_string()
-        };
-        println!("peekumi verify: {state} ({summary}) [{start_short}..{head_label}]");
-        if let Some(reason) = record["reason"].as_str() {
-            println!("Reason: {reason}");
-        }
-        if let Some(checks) = record["checks"].as_array() {
-            for c in checks {
-                println!(
-                    "  - {} [{}] expected={} observed={} ({}ms)",
-                    c["name"].as_str().unwrap_or(""),
-                    c["id"].as_str().unwrap_or(""),
-                    c["expected"].as_str().unwrap_or("pass"),
-                    c["observed"].as_str().unwrap_or("unknown"),
-                    c["durationMs"].as_u64().unwrap_or(0),
-                );
-                if c["matched"] != true
-                    && let Some(out) = c["output"].as_str()
-                    && !out.trim().is_empty()
-                {
-                    for line in out.lines().take(20) {
-                        println!("      {line}");
-                    }
-                }
-            }
-        }
+        println!("{}", crate::harness::format_verify_report(&record));
     }
     let code = match record["state"].as_str() {
         Some("passed") => 0,
