@@ -1,0 +1,33 @@
+---
+name: peekumi
+description: Verify code changes in an OS sandbox, check static dependency rules, compute CRAP risk scores, and bootstrap .peekumi.json for any Git repository without running the PWA. Use whenever the user asks to set up Peekumi, verify changes, check architecture rules, or propose checks or dependency rules.
+---
+
+# Peekumi Verification Harness
+
+Peekumi verifies uncommitted or committed Git changes in an OS sandbox (macOS Seatbelt / Linux bubblewrap) and checks static dependency rules without requiring the Peekumi PWA server.
+
+## 1. Setting up Peekumi in a new repository
+
+1. Check if `peekumi` is on `PATH` (`peekumi verify --help`). If not, check `~/.local/bin/peekumi`.
+2. Preview setup without writing files:
+   - Via MCP: call `scan_repo` (read-only).
+   - Via CLI: run `peekumi init --dry-run`.
+3. Show the detected starter `.peekumi.json` (checks + dependency groups/rules) to the user. If the user wants Peekumi initialized, run `peekumi init` (add `--hook` to also configure a Claude Code `Stop` hook in `.claude/settings.json`).
+4. Remind the user to review and **commit** `.peekumi.json` (and `.gitignore`): Peekumi only loads checks and rules from a committed base commit, never from uncommitted edits.
+5. If `.peekumi.json` defines `checks.prepare`, run `peekumi verify --prepare` once after committing to seed the offline sandbox cache.
+
+## 2. Iterative verification during development (no commit needed)
+
+- Call MCP tools `verify_changes` and `check_rules`, or run:
+  - `peekumi verify` — snapshots uncommitted edits privately and runs sandboxed checks against committed `HEAD` config.
+  - `peekumi rules check` — checks static dependency rules on uncommitted edits.
+  - `peekumi hook` — runs both `verify` and `rules check` in one gate (exit `0` pass, `1` fail/rule break, `2` blocked).
+  - `peekumi crap` — reports before/after Python CRAP scores from sandboxed LCOV coverage.
+- Always report Peekumi's exact receipt to the user: state (`passed` / `failed` / `blocked` / `skipped`), check outcomes, blind spots (unresolved links, skipped checks, edited tests/CI), and whether `.peekumi.json` changed.
+
+## 3. Proposing new rules or checks (never weaken config)
+
+- Never edit or weaken `.peekumi.json` just to make a check or rule pass.
+- To suggest a new dependency rule, call `propose_rule` (or `peekumi rules propose --proposal '<json>'`). Peekumi trials it against the real static graph, rejects duplicates or covered rules, and saves it as a pending proposal for explicit owner confirmation.
+- To suggest a new check, call `propose_check`. Peekumi validates it against the strict schema and saves it as a pending proposal without modifying `.peekumi.json`.

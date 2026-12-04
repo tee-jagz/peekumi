@@ -55,6 +55,11 @@ Each verification run checks a private `git archive` copy of `head` with no `.gi
 Run verification, dependency rules, CRAP scores, or a combined hook gate directly from a terminal or an external coding agent (Claude Code, Antigravity, Codex, Cursor) without running the Peekumi PWA:
 
 ```sh
+# One-command setup in a new repo (scans stack, writes .gitignore, starter .peekumi.json, .mcp.json)
+peekumi init
+peekumi init --hook          # also adds a Claude Code Stop hook in .claude/settings.json
+peekumi init --dry-run       # preview without writing files
+
 # Iterative development: snapshots uncommitted edits privately against committed HEAD config
 peekumi verify
 peekumi rules check
@@ -65,6 +70,8 @@ peekumi hook
 peekumi verify --start main --head HEAD --prepare --json
 peekumi rules check --start main --head HEAD --json
 ```
+
+`peekumi install` and `peekumi upgrade` also symlink `~/.local/bin/peekumi` and install the global `peekumi` agent skill into `~/.agents/skills/peekumi/SKILL.md` and `~/.claude/skills/peekumi/SKILL.md` so Antigravity, Claude Code, and Codex discover Peekumi automatically in any repository (run `peekumi setup-agent` to refresh those links directly).
 
 When `--head` is omitted (or `--working-tree` is passed), Peekumi snapshots uncommitted edits into its private `state/worktree-objects` store without modifying `.git`, the index, or working files. `.peekumi.json` is still loaded strictly from the committed base commit (`HEAD` or `--start`), never from uncommitted edits.
 
@@ -89,6 +96,7 @@ Exposed tools:
 - `list_proposals`: list pending rule and check proposals awaiting owner confirmation.
 - `crap_scores`: compute before/after CRAP scores from sandboxed coverage.
 - `graph_lookup`: read-only code graph queries (`overview`, `compare`, `relationships`, `search`, `cycles`).
+- `scan_repo`: read-only stack & manifest scan returning a validated starter `.peekumi.json` candidate and setup status.
 - `verification_history`: list recent persisted verification receipts.
 
 ### Agent `Stop` hook

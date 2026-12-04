@@ -583,13 +583,29 @@ async function main() {
   )
     throw new Error("--tunnel is supported only by peekumi share");
   if (command === "doctor") return doctor();
-  if (["verify", "mcp", "rules", "crap", "hook"].includes(command)) {
+  if (command === "setup-agent") {
+    const bundledBin = join(root, "bin/peekumi");
+    const binPath = (await exists(bundledBin)) ? bundledBin : null;
+    await installAgentIntegration(binPath, join(root, "skills"));
+    return;
+  }
+  if (["verify", "mcp", "rules", "crap", "hook", "init"].includes(command)) {
+    const localLink = join(homedir(), ".local/bin/peekumi");
+    const bundledBin = join(root, "bin/peekumi");
+    const cliPath =
+      process.env.PEEKUMI_CLI_PATH ||
+      ((await exists(localLink))
+        ? "peekumi"
+        : (await exists(bundledBin))
+          ? bundledBin
+          : "peekumi");
     const child = spawn(executable, [command, ...process.argv.slice(3)], {
       stdio: "inherit",
       env: {
         ...process.env,
         PEEKUMI_PARSER_ROOT: process.env.PEEKUMI_PARSER_ROOT || root,
         PEEKUMI_NODE: process.env.PEEKUMI_NODE || node,
+        PEEKUMI_CLI_PATH: cliPath,
       },
     });
     for (const signal of ["SIGTERM", "SIGINT"])
@@ -845,17 +861,65 @@ async function main() {
       await rm(staging, { recursive: true, force: true });
       throw error;
     }
+    if (
+      !args.includes("--no-agent-setup") &&
+      process.env.PEEKUMI_SKIP_GLOBAL_LINKS !== "1"
+    ) {
+      await installAgentIntegration(
+        join(dest, "bin/peekumi"),
+        join(dest, "skills"),
+      ).catch((e) =>
+        console.log("Skipped global agent skill/PATH setup: " + e.message),
+      );
+    }
     // install.sh prints its own next steps; a direct install explains them here.
     console.log(
       setting("INSTALLER")
         ? `Installed ${dest}`
-        : `Installed ${join(dest, "bin/peekumi")}\nAdd ${join(dest, "bin")} to PATH. Run the installed peekumi doctor, then peekumi start.\nExisting state is retained. Stop the old service and start using the installed command to switch service paths.`,
+        : `Installed ${join(dest, "bin/peekumi")}\nAdd ${join(dest, "bin")} (or ~/.local/bin) to PATH. Run peekumi init inside any repo to set up verification.\nExisting state is retained. Stop the old service and start using the installed command to switch service paths.`,
     );
     return;
   }
   console.log(
-    "Peekumi setup\n  doctor\n  install|upgrade [directory]\n  repo add|remove <path> | repo list\n  port <port>\n  start | stop | restart | serve | status | logs\n  share [--tunnel tailscale]  Private Tailscale HTTPS access (default)\n  share --tunnel cloudflare  PUBLIC temporary HTTPS URL; downloads verified cloudflared, stays in foreground\n  pair [--read-only]     Print a private device pairing link\n  devices [revoke <id>]\n\nPEEKUMI_HOME (or the former STRATA_HOME) selects the private registry/state directory. Agents: read docs/SETUP.md.",
+    "Peekumi setup\n  init [dir] [--hook] [--dry-run]  Bootstrap .peekumi.json, .gitignore & .mcp.json\n  verify | rules | crap | hook | mcp  Standalone verification harness (no PWA required)\n  setup-agent  Install ~/.local/bin/peekumi symlink and global agent SKILL.md\n  doctor\n  install|upgrade [directory]\n  repo add|remove <path> | repo list\n  port <port>\n  start | stop | restart | serve | status | logs\n  share [--tunnel tailscale]  Private Tailscale HTTPS access (default)\n  share --tunnel cloudflare  PUBLIC temporary HTTPS URL; downloads verified cloudflared, stays in foreground\n  pair [--read-only]     Print a private device pairing link\n  devices [revoke <id>]\n\nPEEKUMI_HOME (or the former STRATA_HOME) selects the private registry/state directory. Agents: read docs/SETUP.md.",
   );
+}
+
+/** Symlinks `~/.local/bin/peekumi` (when `binPath` is given) and installs `skills/peekumi/SKILL.md`
+ * into `~/.agents/skills/peekumi` and `~/.claude/skills/peekumi` so Antigravity, Claude Code, and
+ * Codex discover Peekumi automatically across all repositories. */
+async function installAgentIntegration(binPath, skillsDir) {
+  const { lstat, symlink, unlink } = await import("node:fs/promises");
+  const home = homedir();
+  const done = [];
+  if (binPath && (await exists(binPath))) {
+    const binDir = join(home, ".local/bin");
+    const linkPath = join(binDir, "peekumi");
+    await mkdir(binDir, { recursive: true });
+    let canLink = true;
+    try {
+      const st = await lstat(linkPath);
+      if (st.isSymbolicLink()) await unlink(linkPath);
+      else canLink = false;
+    } catch {}
+    if (canLink) {
+      await symlink(binPath, linkPath);
+      done.push(linkPath);
+    }
+  }
+  const skillSrc = join(skillsDir, "peekumi/SKILL.md");
+  if (await exists(skillSrc)) {
+    for (const target of [
+      join(home, ".agents/skills/peekumi/SKILL.md"),
+      join(home, ".claude/skills/peekumi/SKILL.md"),
+    ]) {
+      await mkdir(dirname(target), { recursive: true });
+      await copyFile(skillSrc, target);
+      done.push(target);
+    }
+  }
+  if (done.length)
+    console.log("Agent discovery installed:\n  " + done.join("\n  "));
 }
 main().catch((e) => {
   console.error(e.message);

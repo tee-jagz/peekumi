@@ -345,6 +345,7 @@ test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and hist
     "list_proposals",
     "crap_scores",
     "graph_lookup",
+    "scan_repo",
     "verification_history",
   ]) {
     assert.ok(toolNames.includes(expected), `missing tool ${expected}`);
@@ -404,4 +405,107 @@ test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and hist
     await readFile(path.join(repo.dir, ".peekumi.json"), "utf8"),
     originalConfig,
   );
+});
+
+test("scan_repo (MCP) is read-only and peekumi init bootstraps .peekumi.json, .gitignore, .mcp.json, and Stop hook idempotently", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-init-repo-"));
+  const state = await mkdtemp(path.join(tmpdir(), "peekumi-init-state-"));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+    await rm(state, { recursive: true, force: true });
+  });
+
+  await git(dir, "init", "-q", "-b", "main");
+  await mkdir(path.join(dir, "src"), { recursive: true });
+  await writeFile(
+    path.join(dir, "package.json"),
+    JSON.stringify(
+      {
+        name: "pocket-ally-fixture",
+        scripts: {
+          lint: "echo lint",
+          test: "node --test",
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  await writeFile(path.join(dir, "src/index.ts"), "export const ok = 1;\n");
+  // Pre-existing MCP server in .mcp.json must be preserved when init merges peekumi
+  await writeFile(
+    path.join(dir, ".mcp.json"),
+    JSON.stringify(
+      { mcpServers: { other: { command: "other-mcp" } } },
+      null,
+      2,
+    ),
+  );
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-qm", "Initial");
+
+  // 1. MCP scan_repo returns starterConfig without creating .peekumi.json
+  const mcp = await runMcpSession(dir, state, [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "scan_repo", arguments: {} },
+    },
+  ]);
+  assert.equal(mcp.code, 0, mcp.stderr);
+  const scanRes = JSON.parse(mcp.responses[1].result.content[0].text);
+  assert.equal(scanRes.setup.hasConfig, false);
+  assert.equal(scanRes.setup.hasMcpConfig, false);
+  const checkIds = scanRes.starterConfig.checks.items.map((c) => c.id);
+  assert.ok(checkIds.includes("lint"));
+  assert.ok(checkIds.includes("unit-tests"));
+
+  // 2. peekumi init --dry-run writes nothing
+  const dry = runCli([
+    "init",
+    dir,
+    "--state-dir",
+    state,
+    "--dry-run",
+    "--hook",
+    "--json",
+  ]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(dry.json.dryRun, true);
+  assert.ok(dry.json.actions.length >= 4);
+  await assert.rejects(() => readFile(path.join(dir, ".peekumi.json")));
+
+  // 3. peekumi init --hook writes starter config, .gitignore, merges .mcp.json & .claude/settings.json
+  const init = runCli(["init", dir, "--state-dir", state, "--hook", "--json"]);
+  assert.equal(init.status, 0, init.stderr);
+  assert.equal(init.json.dryRun, false);
+
+  const gitignore = await readFile(path.join(dir, ".gitignore"), "utf8");
+  assert.match(gitignore, /\.peekumi\//);
+
+  const cfg = JSON.parse(
+    await readFile(path.join(dir, ".peekumi.json"), "utf8"),
+  );
+  assert.equal(cfg.version, 1);
+  assert.ok(cfg.groups.src);
+  assert.ok(cfg.checks.items.some((c) => c.id === "unit-tests"));
+
+  const mcpJson = JSON.parse(
+    await readFile(path.join(dir, ".mcp.json"), "utf8"),
+  );
+  assert.equal(mcpJson.mcpServers.other.command, "other-mcp");
+  assert.deepEqual(mcpJson.mcpServers.peekumi.args, ["mcp", "."]);
+
+  const claudeSettings = JSON.parse(
+    await readFile(path.join(dir, ".claude/settings.json"), "utf8"),
+  );
+  assert.ok(JSON.stringify(claudeSettings.hooks.Stop).includes("peekumi hook"));
+
+  // 4. Re-running peekumi init is idempotent and does not overwrite existing config
+  const again = runCli(["init", dir, "--state-dir", state, "--hook", "--json"]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.json.actions.length, 0);
+  assert.ok(again.json.skipped.length >= 4);
 });

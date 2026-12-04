@@ -481,6 +481,390 @@ impl Harness {
             "rules": rules_rec,
         }))
     }
+
+    /// Read-only repository scan: detects stack, manifests, CI workflows, existing setup status,
+    /// and generates a validated starter `.peekumi.json` without modifying any repository files.
+    pub fn scan_repo(&self, args: &Value) -> Result<Value> {
+        let head = args["head"].as_str().unwrap_or("HEAD");
+        let scan = crate::check_proposals::scan_repository(&self.repo, head)?;
+        let starter = build_starter_config(&self.repo, &scan);
+        let has_gitignore = gitignore_has_peekumi(&self.repo);
+        let has_mcp = mcp_json_has_peekumi(&self.repo);
+        let has_hook = claude_settings_has_hook(&self.repo);
+        let mut next_steps = Vec::new();
+        if !has_gitignore {
+            next_steps.push("Add `.peekumi/` to `.gitignore`");
+        }
+        if scan["hasChecks"] != true {
+            next_steps
+                .push("Review and commit `.peekumi.json` (checks run only from committed config)");
+        }
+        if starter["checks"]["prepare"].is_object() {
+            next_steps.push("Run `peekumi verify --prepare` once after committing `.peekumi.json` to seed the sandbox cache");
+        }
+        if !has_mcp {
+            next_steps.push(
+                "Run `peekumi init` (or add `.mcp.json`) so coding agents auto-discover Peekumi",
+            );
+        }
+        Ok(json!({
+            "repo": self.repo,
+            "scan": scan,
+            "starterConfig": starter,
+            "setup": {
+                "hasConfig": !scan["configFile"].is_null(),
+                "hasChecks": scan["hasChecks"],
+                "hasRules": scan["hasRules"],
+                "hasGitignoreEntry": has_gitignore,
+                "hasMcpConfig": has_mcp,
+                "hasClaudeHook": has_hook,
+            },
+            "nextSteps": next_steps,
+        }))
+    }
+
+    /// Explicitly initializes Peekumi in this repository (`peekumi init`):
+    /// updates `.gitignore`, writes starter `.peekumi.json` (unless it exists and `!force`),
+    /// writes/merges `.mcp.json` (unless `no_mcp`), and optionally merges a Claude Code `Stop`
+    /// hook into `.claude/settings.json`. Never runs `git commit` or executes repository code.
+    pub fn init_repo(&self, opts: &InitOptions) -> Result<Value> {
+        let scan_info = self.scan_repo(&json!({}))?;
+        let starter = &scan_info["starterConfig"];
+        let cli_cmd = default_cli_command();
+        let mut actions = Vec::new();
+        let mut skipped = Vec::new();
+
+        // 1. Ensure `.peekumi/` is in `.gitignore`.
+        let gitignore_path = self.repo.join(".gitignore");
+        if gitignore_has_peekumi(&self.repo) {
+            skipped.push(".gitignore already ignores .peekumi/".to_string());
+        } else {
+            if !opts.dry_run {
+                let existing = std::fs::read_to_string(&gitignore_path).unwrap_or_default();
+                let mut next = existing;
+                if !next.is_empty() && !next.ends_with('\n') {
+                    next.push('\n');
+                }
+                next.push_str(".peekumi/\n");
+                std::fs::write(&gitignore_path, next)?;
+            }
+            actions.push(if opts.dry_run {
+                "Would add `.peekumi/` to `.gitignore`".to_string()
+            } else {
+                "Added `.peekumi/` to `.gitignore`".to_string()
+            });
+        }
+
+        // 2. Write starter `.peekumi.json` if absent (or `--force`).
+        let cfg_path = self.repo.join(".peekumi.json");
+        if cfg_path.exists() && !opts.force {
+            skipped.push(".peekumi.json already exists (pass --force to overwrite)".to_string());
+        } else {
+            if !opts.dry_run {
+                let text = format!("{}\n", serde_json::to_string_pretty(starter)?);
+                std::fs::write(&cfg_path, text)?;
+            }
+            actions.push(if opts.dry_run {
+                "Would write starter `.peekumi.json`".to_string()
+            } else {
+                "Wrote starter `.peekumi.json`".to_string()
+            });
+        }
+
+        // 3. Merge `peekumi` into project `.mcp.json` unless `--no-mcp`.
+        if !opts.no_mcp {
+            let mcp_path = self.repo.join(".mcp.json");
+            if mcp_json_has_peekumi(&self.repo) && !opts.force {
+                skipped.push(".mcp.json already configures peekumi".to_string());
+            } else {
+                let mut doc = std::fs::read_to_string(&mcp_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                if !doc["mcpServers"].is_object() {
+                    doc["mcpServers"] = json!({});
+                }
+                doc["mcpServers"]["peekumi"] = json!({
+                    "command": cli_cmd,
+                    "args": ["mcp", "."],
+                });
+                if !opts.dry_run {
+                    std::fs::write(
+                        &mcp_path,
+                        format!("{}\n", serde_json::to_string_pretty(&doc)?),
+                    )?;
+                }
+                actions.push(if opts.dry_run {
+                    "Would configure `peekumi` MCP server in `.mcp.json`".to_string()
+                } else {
+                    "Configured `peekumi` MCP server in `.mcp.json`".to_string()
+                });
+            }
+        }
+
+        // 4. Optional Claude Code `Stop` hook in `.claude/settings.json`.
+        if opts.hook {
+            let claude_dir = self.repo.join(".claude");
+            let settings_path = claude_dir.join("settings.json");
+            if claude_settings_has_hook(&self.repo) && !opts.force {
+                skipped.push(".claude/settings.json already has a peekumi Stop hook".to_string());
+            } else {
+                let mut doc = std::fs::read_to_string(&settings_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                if !doc["hooks"].is_object() {
+                    doc["hooks"] = json!({});
+                }
+                if !doc["hooks"]["Stop"].is_array() {
+                    doc["hooks"]["Stop"] = json!([]);
+                }
+                let hook_cmd = format!("{cli_cmd} hook .");
+                doc["hooks"]["Stop"].as_array_mut().unwrap().push(json!({
+                    "hooks": [{
+                        "type": "command",
+                        "command": hook_cmd,
+                    }]
+                }));
+                if !opts.dry_run {
+                    std::fs::create_dir_all(&claude_dir)?;
+                    std::fs::write(
+                        &settings_path,
+                        format!("{}\n", serde_json::to_string_pretty(&doc)?),
+                    )?;
+                }
+                actions.push(if opts.dry_run {
+                    "Would add `peekumi hook .` Stop hook in `.claude/settings.json`".to_string()
+                } else {
+                    "Added `peekumi hook .` Stop hook in `.claude/settings.json`".to_string()
+                });
+            }
+        }
+
+        let needs_prepare = starter["checks"]["prepare"].is_object();
+        let mut next = vec![
+            "Review `.peekumi.json` and commit it (Peekumi only trusts committed config): `git add .peekumi.json .gitignore && git commit -m \"Add Peekumi checks\"`".to_string(),
+        ];
+        if needs_prepare {
+            next.push(
+                "Seed the offline sandbox cache once: `peekumi verify --prepare`".to_string(),
+            );
+        } else {
+            next.push("Run your first check: `peekumi hook`".to_string());
+        }
+
+        Ok(json!({
+            "dryRun": opts.dry_run,
+            "repo": self.repo,
+            "summary": scan_info["scan"]["summary"],
+            "actions": actions,
+            "skipped": skipped,
+            "starterConfig": starter,
+            "nextSteps": next,
+        }))
+    }
+}
+
+/// Options for [`Harness::init_repo`].
+#[derive(Clone, Debug, Default)]
+pub struct InitOptions {
+    pub dry_run: bool,
+    pub hook: bool,
+    pub no_mcp: bool,
+    pub force: bool,
+}
+
+fn default_cli_command() -> String {
+    if let Ok(cli) = std::env::var("PEEKUMI_CLI_PATH")
+        && !cli.is_empty()
+    {
+        return cli;
+    }
+    "peekumi".to_string()
+}
+
+fn gitignore_has_peekumi(repo: &Path) -> bool {
+    std::fs::read_to_string(repo.join(".gitignore"))
+        .map(|text| {
+            text.lines().any(|line| {
+                let t = line.trim();
+                t == ".peekumi" || t == ".peekumi/" || t == "/.peekumi" || t == "/.peekumi/"
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn mcp_json_has_peekumi(repo: &Path) -> bool {
+    std::fs::read_to_string(repo.join(".mcp.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|v| v["mcpServers"].get("peekumi").is_some())
+}
+
+fn claude_settings_has_hook(repo: &Path) -> bool {
+    std::fs::read_to_string(repo.join(".claude/settings.json"))
+        .map(|s| s.contains("peekumi hook"))
+        .unwrap_or(false)
+}
+
+/// Builds a deterministic, schema-validated starter `.peekumi.json` from tracked manifests and
+/// top-level directories without executing repository code.
+fn build_starter_config(repo: &Path, scan: &Value) -> Value {
+    let mut groups = serde_json::Map::new();
+    for dir in [
+        "src", "app", "backend", "frontend", "server", "client", "web", "api", "lib", "pkg", "cmd",
+        "scripts", "test", "tests",
+    ] {
+        if repo.join(dir).is_dir() {
+            groups.insert(dir.to_string(), json!([format!("{dir}/**")]));
+        }
+    }
+
+    let mut items: Vec<Value> = Vec::new();
+    let mut prepare: Option<Value> = None;
+
+    // 1. Node / TypeScript (root package.json)
+    if let Ok(raw) = std::fs::read_to_string(repo.join("package.json"))
+        && let Ok(pkg) = serde_json::from_str::<Value>(&raw)
+    {
+        let has_deps = pkg["dependencies"]
+            .as_object()
+            .is_some_and(|m| !m.is_empty())
+            || pkg["devDependencies"]
+                .as_object()
+                .is_some_and(|m| !m.is_empty());
+        if has_deps {
+            if repo.join("package-lock.json").is_file() {
+                prepare = Some(json!({
+                    "command": ["npm", "ci"],
+                    "timeoutSeconds": 300,
+                    "cacheKey": ["package-lock.json"],
+                    "cacheDirs": ["node_modules"],
+                }));
+            } else if repo.join("pnpm-lock.yaml").is_file() {
+                prepare = Some(json!({
+                    "command": ["pnpm", "install", "--frozen-lockfile"],
+                    "timeoutSeconds": 300,
+                    "cacheKey": ["pnpm-lock.yaml"],
+                    "cacheDirs": ["node_modules"],
+                }));
+            } else if repo.join("yarn.lock").is_file() {
+                prepare = Some(json!({
+                    "command": ["yarn", "install", "--frozen-lockfile"],
+                    "timeoutSeconds": 300,
+                    "cacheKey": ["yarn.lock"],
+                    "cacheDirs": ["node_modules"],
+                }));
+            }
+        }
+        if let Some(scripts) = pkg["scripts"].as_object() {
+            if scripts.contains_key("lint") {
+                items.push(json!({
+                    "id": "lint",
+                    "name": "Lint",
+                    "command": ["npm", "run", "lint"],
+                    "timeoutSeconds": 120,
+                }));
+            }
+            if scripts.contains_key("typecheck") {
+                items.push(json!({
+                    "id": "typecheck",
+                    "name": "Typecheck",
+                    "command": ["npm", "run", "typecheck"],
+                    "timeoutSeconds": 120,
+                }));
+            } else if repo.join("tsconfig.json").is_file() && has_deps {
+                items.push(json!({
+                    "id": "typecheck",
+                    "name": "TypeScript check",
+                    "command": ["npx", "--no-install", "tsc", "--noEmit"],
+                    "timeoutSeconds": 120,
+                }));
+            }
+            if let Some(test_script) = scripts.get("test").and_then(Value::as_str)
+                && !test_script.contains("no test specified")
+            {
+                items.push(json!({
+                    "id": "unit-tests",
+                    "name": "Tests",
+                    "command": ["npm", "test"],
+                    "timeoutSeconds": 180,
+                }));
+            }
+        }
+    }
+
+    // 2. Rust (root Cargo.toml)
+    if repo.join("Cargo.toml").is_file() {
+        items.push(json!({
+            "id": "rust-fmt",
+            "name": "Rust format",
+            "command": ["cargo", "fmt", "--check"],
+            "timeoutSeconds": 60,
+        }));
+        items.push(json!({
+            "id": "rust-tests",
+            "name": "Rust unit tests",
+            "command": ["cargo", "test", "--locked"],
+            "timeoutSeconds": 300,
+        }));
+    }
+
+    // 3. Python (pyproject.toml / pytest.ini / requirements.txt)
+    let has_py = scan["ecosystems"].as_array().is_some_and(|a| {
+        a.iter()
+            .any(|e| e.as_str().unwrap_or("").starts_with("Python"))
+    });
+    if has_py {
+        if repo.join("ruff.toml").is_file() || repo.join(".ruff.toml").is_file() {
+            items.push(json!({
+                "id": "python-lint",
+                "name": "Ruff lint",
+                "command": ["ruff", "check", "."],
+                "timeoutSeconds": 60,
+            }));
+        }
+        if scan["testFiles"].as_u64().unwrap_or(0) > 0
+            || repo.join("pytest.ini").is_file()
+            || repo.join("pyproject.toml").is_file()
+        {
+            items.push(json!({
+                "id": "python-tests",
+                "name": "Python tests",
+                "command": ["pytest", "-q"],
+                "timeoutSeconds": 180,
+            }));
+        }
+    }
+
+    // 4. Go (go.mod)
+    if repo.join("go.mod").is_file() {
+        items.push(json!({
+            "id": "go-tests",
+            "name": "Go tests",
+            "command": ["go", "test", "./..."],
+            "timeoutSeconds": 180,
+        }));
+    }
+
+    let mut cfg = json!({
+        "version": 1,
+        "groups": groups,
+        "rules": [],
+    });
+    if !items.is_empty() {
+        let mut checks = json!({ "items": items });
+        if let Some(prep) = prepare {
+            checks["prepare"] = prep;
+        }
+        // Only embed checks if they pass the exact same strict validator used at runtime.
+        if rules::parse_checks(&checks).is_ok() {
+            cfg["checks"] = checks;
+        }
+    }
+    cfg
 }
 
 /// Concise, plain-English verification receipt suitable for agent replies and terminal output.
@@ -664,6 +1048,17 @@ pub fn mcp_tools() -> Value {
             }
         },
         {
+            "name": "scan_repo",
+            "description": "Read-only scan of the repository stack, manifests, CI workflows, existing Peekumi setup status, and a validated starter .peekumi.json candidate. Never executes repository code or writes files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "head": {"type": "string"}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "verification_history",
             "description": "List recent persisted Peekumi verification receipts from the state directory.",
             "inputSchema": {
@@ -708,6 +1103,7 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
                 "list_proposals" => harness.list_proposals(),
                 "crap_scores" => harness.crap_scores(args),
                 "graph_lookup" => harness.graph_lookup(args),
+                "scan_repo" => harness.scan_repo(args),
                 "verification_history" => harness.verification_history(args),
                 _ => Err(anyhow::anyhow!("Unknown tool \"{name}\"")),
             };
@@ -887,6 +1283,87 @@ struct HookCli {
     json: bool,
     #[arg(long, default_value = ".peekumi")]
     state_dir: PathBuf,
+}
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "peekumi init",
+    about = "Bootstrap .peekumi.json, .gitignore, .mcp.json, and optional agent hooks for a repository"
+)]
+struct InitCli {
+    #[arg(default_value = ".")]
+    directory: PathBuf,
+    /// Preview what would be created without writing any files.
+    #[arg(long)]
+    dry_run: bool,
+    /// Also add a Claude Code Stop hook (`peekumi hook .`) in `.claude/settings.json`.
+    #[arg(long)]
+    hook: bool,
+    /// Skip writing `.mcp.json`.
+    #[arg(long)]
+    no_mcp: bool,
+    /// Overwrite existing `.peekumi.json` or MCP/hook entries.
+    #[arg(long)]
+    force: bool,
+    /// Print the full init result as JSON.
+    #[arg(long)]
+    json: bool,
+    #[arg(long, default_value = ".peekumi")]
+    state_dir: PathBuf,
+}
+
+/// Entry point for `peekumi init [directory] [--dry-run] [--hook] [--no-mcp] [--force] [--json]`.
+pub fn init_cli(args: Vec<String>) -> ! {
+    let opts = InitCli::parse_from(args);
+    let init_opts = InitOptions {
+        dry_run: opts.dry_run,
+        hook: opts.hook,
+        no_mcp: opts.no_mcp,
+        force: opts.force,
+    };
+    let outcome =
+        Harness::open(&opts.directory, &opts.state_dir).and_then(|h| h.init_repo(&init_opts));
+    match outcome {
+        Ok(res) => {
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                println!(
+                    "peekumi init: {}",
+                    res["summary"].as_str().unwrap_or("Ready")
+                );
+                for a in res["actions"].as_array().into_iter().flatten() {
+                    if let Some(s) = a.as_str() {
+                        println!("  + {s}");
+                    }
+                }
+                for s in res["skipped"].as_array().into_iter().flatten() {
+                    if let Some(s) = s.as_str() {
+                        println!("  · {s}");
+                    }
+                }
+                if let Some(steps) = res["nextSteps"].as_array()
+                    && !steps.is_empty()
+                {
+                    println!("\nNext:");
+                    for step in steps {
+                        if let Some(s) = step.as_str() {
+                            println!("  - {s}");
+                        }
+                    }
+                }
+            }
+            std::process::exit(0);
+        }
+        Err(e) => {
+            if opts.json {
+                println!("{}", json!({ "error": e.to_string() }));
+            } else {
+                eprintln!("peekumi init: {e}");
+            }
+            std::process::exit(2);
+        }
+    }
 }
 
 /// Entry point for `peekumi mcp [directory] [--state-dir <dir>]`.
