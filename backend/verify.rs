@@ -374,6 +374,7 @@ impl TailBuffer {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn sbpl_escape(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "\\\\")
@@ -608,6 +609,17 @@ fn run_sandboxed(
         "/usr/sbin".into(),
         "/sbin".into(),
     ];
+    // Preserve CI-installed toolchains (e.g. GitHub Actions setup-node / setup-python) under
+    // /opt/hostedtoolcache so sandboxed checks use the runner's configured runtime versions.
+    if let Some(host_path) = std::env::var_os("PATH") {
+        let entries: Vec<PathBuf> = std::env::split_paths(&host_path).collect();
+        for entry in entries.into_iter().rev() {
+            let s = entry.to_string_lossy();
+            if s.starts_with("/opt/hostedtoolcache/") && entry.is_dir() {
+                path_parts.insert(0, s.into_owned());
+            }
+        }
+    }
     if let Some(ref rh) = real_home {
         for sub in [".cargo/bin", ".local/bin"] {
             let p = rh.join(sub);
@@ -637,6 +649,9 @@ fn run_sandboxed(
 
     #[cfg(target_os = "linux")]
     let mut cmd = {
+        // `repo` and `state` are never mounted inside the bubblewrap namespace, so they are
+        // inaccessible by construction.
+        let _ = (repo, state);
         let mut c = Command::new("bwrap");
         c.args([
             "--die-with-parent",
@@ -644,12 +659,24 @@ fn run_sandboxed(
             "--ro-bind",
             "/usr",
             "/usr",
-            "--ro-bind",
+            "--ro-bind-try",
             "/bin",
             "/bin",
-            "--ro-bind",
+            "--ro-bind-try",
+            "/sbin",
+            "/sbin",
+            "--ro-bind-try",
             "/lib",
             "/lib",
+            "--ro-bind-try",
+            "/lib64",
+            "/lib64",
+            "--ro-bind-try",
+            "/etc",
+            "/etc",
+            "--ro-bind-try",
+            "/opt/hostedtoolcache",
+            "/opt/hostedtoolcache",
             "--proc",
             "/proc",
             "--dev",
@@ -664,6 +691,14 @@ fn run_sandboxed(
         .arg("--bind")
         .arg(tmp)
         .arg(tmp);
+        if let Some(ref rh) = real_home {
+            for sub in [".cargo", ".rustup"] {
+                let p = rh.join(sub);
+                if p.is_dir() {
+                    c.arg("--ro-bind").arg(&p).arg(&p);
+                }
+            }
+        }
         if let Some(cache_dir) = cache {
             c.arg(if prepare { "--bind" } else { "--ro-bind" })
                 .arg(cache_dir)

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "peekumi": {
+      "command": "peekumi",
+      "args": ["mcp", "."]
+    }
+  }
+}

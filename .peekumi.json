@@ -317,12 +317,22 @@
       "command": [
         "sh",
         "-c",
-        "cargo vendor --locked \"$PEEKUMI_VERIFY_CACHE/vendor\" > \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\""
+        "cargo vendor --locked \"$PEEKUMI_VERIFY_CACHE/vendor\" > \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\" && npm ci --ignore-scripts && rm -rf \"$PEEKUMI_VERIFY_CACHE/node_modules\" && mv node_modules \"$PEEKUMI_VERIFY_CACHE/node_modules\""
       ],
       "timeoutSeconds": 300,
-      "cacheKey": ["Cargo.lock"]
+      "cacheKey": ["Cargo.lock", "package-lock.json"]
     },
     "items": [
+      {
+        "id": "prettier",
+        "name": "Prettier formatting",
+        "command": [
+          "sh",
+          "-c",
+          "if [ ! -x \"$PEEKUMI_VERIFY_CACHE/node_modules/.bin/prettier\" ]; then echo 'No cached node_modules yet: run Prepare and run once (peekumi verify --prepare).' >&2; exit 1; fi; \"$PEEKUMI_VERIFY_CACHE/node_modules/.bin/prettier\" --check ."
+        ],
+        "timeoutSeconds": 120
+      },
       {
         "id": "lint-ui",
         "name": "UI components lint",
@@ -346,6 +356,16 @@
         "name": "Rust format",
         "command": ["cargo", "fmt", "--check"],
         "timeoutSeconds": 60
+      },
+      {
+        "id": "rust-clippy",
+        "name": "Rust clippy",
+        "command": [
+          "sh",
+          "-c",
+          "if [ ! -f \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\" ]; then echo 'No cached crates yet: run Prepare and run once (peekumi verify --prepare).' >&2; exit 1; fi; cargo clippy --locked --offline --all-targets --config \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\" -- -D warnings"
+        ],
+        "timeoutSeconds": 300
       },
       {
         "id": "rust-tests",
