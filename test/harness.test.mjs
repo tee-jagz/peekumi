@@ -253,7 +253,7 @@ test("iterative working-tree verify & hook gate run in sandbox without commits a
   assert.match(claudeStopPass.json.systemMessage, /PEEKUMI\s+✓ PASS/);
   assert.match(claudeStopPass.json.systemMessage, /BLIND SPOTS/);
 
-  // peekumi receipt displays the latest persisted receipt cleanly
+  // peekumi receipt replays the complete persisted receipt including RULES and BLIND SPOTS
   const latestReceipt = runCli([
     "receipt",
     "--dir",
@@ -263,7 +263,16 @@ test("iterative working-tree verify & hook gate run in sandbox without commits a
   ]);
   assert.equal(latestReceipt.status, 0, latestReceipt.stderr);
   assert.match(latestReceipt.stdout, /PEEKUMI\s+✓ PASS/);
+  assert.match(latestReceipt.stdout, /RULES\n✓ 1 rule · 0 added breaks/);
+  assert.match(latestReceipt.stdout, /BLIND SPOTS/);
   assert.match(latestReceipt.stdout, /receipt: v/);
+
+  // Standalone `peekumi verify` also persists and prints RULES alongside CHECKS
+  const fullVerify = runCli(["verify", repo.dir, "--state-dir", repo.state]);
+  assert.equal(fullVerify.status, 0, fullVerify.stderr);
+  assert.match(fullVerify.stdout, /CHECKS/);
+  assert.match(fullVerify.stdout, /RULES\n✓ 1 rule · 0 added breaks/);
+  assert.match(fullVerify.stdout, /BLIND SPOTS/);
 });
 
 test("peekumi mcp exposes verify, rules, proposals, crap, graph lookup, and history over stdio without running the PWA", async (t) => {

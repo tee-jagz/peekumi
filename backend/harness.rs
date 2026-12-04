@@ -125,8 +125,8 @@ impl Harness {
         verify::resolve_target(&self.repo, &self.state, start, head, working_tree)
     }
 
-    /// Runs OS-sandboxed verification checks against committed or uncommitted working-tree changes.
-    pub fn verify_changes(&self, args: &Value) -> Result<Value> {
+    /// Runs OS-sandboxed verification checks without attaching static rule/CRAP extras.
+    fn run_verify_only(&self, args: &Value) -> Result<Value> {
         let start = args["start"].as_str().filter(|s| !s.is_empty());
         let head = args["head"].as_str().filter(|s| !s.is_empty());
         let working_tree = args["working_tree"]
@@ -153,8 +153,62 @@ impl Harness {
             trial_head_checks: false,
             acceptance: None,
         };
-        let mut record = verify::run_sync(&req)?;
-        record["report"] = json!(format_verify_report(&record));
+        verify::run_sync(&req)
+    }
+
+    /// Evaluates static dependency rules and CRAP scores on `record`'s resolved `start..head`
+    /// using one shared repository snapshot, persists compact summaries onto the receipt file,
+    /// and updates `record["rules"]`, `record["crap"]`, and `record["report"]`.
+    pub fn attach_static_checks(
+        &self,
+        record: &mut Value,
+    ) -> Result<(Option<Value>, Option<Value>)> {
+        let start = record["start"].as_str().unwrap_or("").to_string();
+        let head = record["head"].as_str().unwrap_or("").to_string();
+        if start.len() != 40 || head.len() != 40 {
+            record["report"] = json!(format_receipt(record, None));
+            return Ok((None, None));
+        }
+        let mut repo = self.open_repository()?;
+        let rules_rec = repo.rule_check(&start, &head).ok().map(|mut r| {
+            r["start"] = json!(start);
+            r["head"] = json!(head);
+            r["headIsWorktree"] = record["headIsWorktree"].clone();
+            if record["headIsWorktree"] == true {
+                r["workingTreePaths"] = record["workingTreePaths"].clone();
+            }
+            r["report"] = json!(format_rules_report(&r));
+            r
+        });
+        let crap_rec = repo.crap(&start, &head).ok().map(|mut c| {
+            c["headIsWorktree"] = record["headIsWorktree"].clone();
+            c
+        });
+
+        let compact_rules = rules_rec.as_ref().map(compact_rules_summary);
+        let compact_crap = crap_rec.as_ref().map(compact_crap_summary);
+        if let Some(id) = record["id"].as_str().filter(|s| !s.is_empty()) {
+            let _ = verify::attach_extras(
+                &self.state,
+                id,
+                compact_rules.as_ref(),
+                compact_crap.as_ref(),
+            );
+        }
+        if let Some(cr) = compact_rules {
+            record["rules"] = cr;
+        }
+        if let Some(cc) = compact_crap {
+            record["crap"] = cc;
+        }
+        record["report"] = json!(format_receipt(record, rules_rec.as_ref()));
+        Ok((rules_rec, crap_rec))
+    }
+
+    /// Runs OS-sandboxed verification checks and attaches static dependency rules + CRAP summary.
+    pub fn verify_changes(&self, args: &Value) -> Result<Value> {
+        let mut record = self.run_verify_only(args)?;
+        let _ = self.attach_static_checks(&mut record);
         Ok(record)
     }
 
@@ -440,11 +494,17 @@ impl Harness {
         Ok(json!({ "runs": runs }))
     }
 
-    /// Combined verification + static dependency rules gate designed for agent `Stop` hooks.
+    /// Combined verification + static dependency rules + CRAP gate designed for agent `Stop` hooks.
     /// Exit codes: `0` = passed, `1` = failed (checks failed or added rule breaks), `2` = blocked.
     pub fn hook_gate(&self, args: &Value) -> Result<Value> {
-        let verify_rec = self.verify_changes(args)?;
-        let rules_rec = self.check_rules(args)?;
+        let mut verify_rec = self.run_verify_only(args)?;
+        let (attached_rules, crap_rec) = self
+            .attach_static_checks(&mut verify_rec)
+            .unwrap_or((None, None));
+        let rules_rec = match attached_rules {
+            Some(r) => r,
+            None => self.check_rules(args)?,
+        };
         let verify_state = verify_rec["state"].as_str().unwrap_or("blocked");
         let added_breaks = rules_rec["added"].as_array().map_or(0, Vec::len);
         let rules_failed = added_breaks > 0;
@@ -476,6 +536,7 @@ impl Harness {
             "receipt": report,
             "verify": verify_rec,
             "rules": rules_rec,
+            "crap": crap_rec,
         }))
     }
 
@@ -489,7 +550,8 @@ impl Harness {
                 .next()
                 .context("No verification receipts found in this state directory")?
         };
-        record["report"] = json!(format_receipt(&record, None));
+        let rules = record.get("rules").filter(|v| v.is_object()).cloned();
+        record["report"] = json!(format_receipt(&record, rules.as_ref()));
         Ok(record)
     }
 
@@ -1047,13 +1109,106 @@ fn check_signal(check: &Value) -> (String, Option<String>) {
     ("passed".into(), None)
 }
 
+fn truncate_chars(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        s.to_string()
+    } else if max > 1 {
+        format!("{}…", chars[..max - 1].iter().collect::<String>())
+    } else {
+        chars[..max].iter().collect()
+    }
+}
+
+fn rule_count_of(r: &Value) -> u64 {
+    r["ruleCount"]
+        .as_u64()
+        .or_else(|| r["rules"].as_u64())
+        .or_else(|| r["rules"].as_array().map(|a| a.len() as u64))
+        .unwrap_or(0)
+}
+
+/// Builds a compact rule-check summary suitable for persisting on a verification receipt.
+fn compact_rules_summary(r: &Value) -> Value {
+    let rule_count = rule_count_of(r);
+    let added_count = r["addedCount"]
+        .as_u64()
+        .or_else(|| r["added"].as_array().map(|a| a.len() as u64))
+        .unwrap_or(0);
+    json!({
+        "state": r["state"],
+        "configState": r["configState"],
+        "reason": r["reason"],
+        "ruleCount": rule_count,
+        "addedCount": added_count,
+        "added": r["added"],
+        "limits": {
+            "unresolved": r["limits"]["unresolved"],
+            "unanalysed": r["limits"]["unanalysed"],
+            "warnings": r["limits"]["warnings"],
+            "gaps": r["limits"]["gaps"],
+        },
+        "summary": r["summary"],
+    })
+}
+
+/// Builds a compact CRAP-score summary suitable for persisting on a verification receipt.
+fn compact_crap_summary(c: &Value) -> Value {
+    let functions = c["functions"].as_array().cloned().unwrap_or_default();
+    let measured = functions.iter().filter(|f| f["after"].is_object()).count();
+    let top_risky: Vec<Value> = functions
+        .iter()
+        .filter(|f| f["risky"] == true)
+        .take(5)
+        .map(|f| {
+            json!({
+                "path": f["path"],
+                "name": f["name"],
+                "crap": f["after"]["crap"],
+                "coveragePct": f["after"]["coveragePct"],
+            })
+        })
+        .collect();
+    let excluded = c["excludedFiles"].as_array().cloned().unwrap_or_default();
+    let python_without_cov = excluded.iter().any(|e| {
+        e["language"].as_str() == Some("python") && e["status"].as_str() != Some("removed")
+    });
+    json!({
+        "threshold": c["threshold"],
+        "filesChanged": c["filesChanged"],
+        "filesAnalysed": c["filesAnalysed"],
+        "functionsMeasured": measured,
+        "riskyCount": c["riskyCount"],
+        "topRisky": top_risky,
+        "excludedCount": excluded.len(),
+        "pythonWithoutCoverage": python_without_cov,
+    })
+}
+
 /// Mobile-first (≤ 36 chars wide) visual verification receipt combining sandboxed checks,
-/// static dependency rules, and explicit blind spots.
+/// static dependency rules, CRAP risk, and explicit blind spots.
 pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     let v_state = record["state"].as_str().unwrap_or("blocked");
-    let added_breaks = rules
-        .and_then(|r| r["added"].as_array())
-        .map_or(0, Vec::len);
+    let effective_rules = rules.or_else(|| record.get("rules").filter(|v| v.is_object()));
+    let rules_config_state = effective_rules
+        .and_then(|r| r["configState"].as_str())
+        .unwrap_or("");
+    let rules_state = effective_rules
+        .and_then(|r| r["state"].as_str())
+        .unwrap_or("");
+    let rule_count = effective_rules.map_or(0, rule_count_of);
+    let added_breaks = effective_rules
+        .and_then(|r| {
+            r["addedCount"]
+                .as_u64()
+                .or_else(|| r["added"].as_array().map(|a| a.len() as u64))
+        })
+        .unwrap_or(0) as usize;
+    let rules_configured = effective_rules.is_some()
+        && rules_config_state != "not configured"
+        && !(rules_state == "not checked" && rules_config_state != "invalid")
+        && (rule_count > 0 || added_breaks > 0 || rules_config_state == "invalid");
+
     let overall_failed = v_state == "failed" || added_breaks > 0;
     let header_badge = if overall_failed {
         "✗ FAIL"
@@ -1079,7 +1234,9 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     let mut lines = Vec::new();
     lines.push(format!("PEEKUMI  {header_badge}"));
 
-    let breaks_part = if rules.is_some() {
+    let breaks_part = if rules_config_state == "invalid" {
+        " · rules !".to_string()
+    } else if rules_configured {
         format!(
             " · {added_breaks} break{}",
             if added_breaks == 1 { "" } else { "s" }
@@ -1152,16 +1309,46 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         }
     }
 
-    if let Some(r) = rules {
-        lines.push(String::new());
-        if added_breaks == 0 {
+    // RULES — always shown so rule verification is never silently omitted.
+    lines.push(String::new());
+    match effective_rules {
+        None => {
             lines.push("RULES".to_string());
-            lines.push("✓ 0 added breaks".to_string());
-        } else {
-            lines.push(format!(
-                "RULES  ({added_breaks} break{})",
-                if added_breaks == 1 { "" } else { "s" }
-            ));
+            lines.push("~ not checked".to_string());
+        }
+        Some(r) if rules_config_state == "invalid" => {
+            lines.push("RULES  ! INVALID".to_string());
+            if let Some(reason) = r["reason"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(truncate_chars(reason, 36));
+            }
+        }
+        Some(_) if !rules_configured => {
+            lines.push("RULES".to_string());
+            lines.push("~ none configured".to_string());
+        }
+        Some(_) if added_breaks == 0 => {
+            lines.push("RULES".to_string());
+            if rule_count > 0 {
+                lines.push(format!(
+                    "✓ {rule_count} rule{} · 0 added breaks",
+                    if rule_count == 1 { "" } else { "s" }
+                ));
+            } else {
+                lines.push("✓ 0 added breaks".to_string());
+            }
+        }
+        Some(r) => {
+            if rule_count > 0 {
+                lines.push(format!(
+                    "RULES  ({added_breaks} break{} / {rule_count})",
+                    if added_breaks == 1 { "" } else { "s" }
+                ));
+            } else {
+                lines.push(format!(
+                    "RULES  ({added_breaks} break{})",
+                    if added_breaks == 1 { "" } else { "s" }
+                ));
+            }
             for b in r["added"].as_array().into_iter().flatten().take(5) {
                 let src = b["source"]["path"].as_str().unwrap_or("");
                 let dst = b["target"]["path"].as_str().unwrap_or("");
@@ -1174,9 +1361,35 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         }
     }
 
+    // CRAP RISK — shown when sandboxed coverage measured changed functions.
+    let crap = record.get("crap").filter(|v| v.is_object());
+    let crap_measured = crap
+        .and_then(|c| c["functionsMeasured"].as_u64())
+        .unwrap_or(0);
+    if let Some(c) = crap
+        && crap_measured > 0
+    {
+        let risky = c["riskyCount"].as_u64().unwrap_or(0);
+        let thresh = c["threshold"].as_f64().unwrap_or(30.0) as u64;
+        lines.push(String::new());
+        if risky == 0 {
+            lines.push("CRAP RISK".to_string());
+            lines.push(format!("✓ {crap_measured} fn · 0 risky (>={thresh})"));
+        } else {
+            lines.push(format!("CRAP RISK  ({risky} risky >={thresh})"));
+            for f in c["topRisky"].as_array().into_iter().flatten().take(5) {
+                let p = f["path"].as_str().unwrap_or("");
+                let name = f["name"].as_str().unwrap_or("");
+                let score = f["crap"].as_f64().unwrap_or(0.0);
+                let label = truncate_chars(&format!("{p}::{name}"), 26);
+                lines.push(format!("✗ {label}  {score:.1}"));
+            }
+        }
+    }
+
     // BLIND SPOTS — always shown so unverified areas stay explicit.
     let mut spots = Vec::new();
-    if let Some(r) = rules {
+    if let Some(r) = effective_rules {
         let unresolved = r["limits"]["unresolved"].as_u64().unwrap_or(0);
         if unresolved > 0 {
             spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
@@ -1187,6 +1400,25 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 "~ {unanalysed} file{} not analysed",
                 if unanalysed == 1 { "" } else { "s" }
             ));
+        }
+        let warnings = r["limits"]["warnings"].as_array().map_or(0, Vec::len);
+        if warnings > 0 {
+            spots.push(format!(
+                "~ {warnings} rule warning{}",
+                if warnings == 1 { "" } else { "s" }
+            ));
+        }
+    }
+    if let Some(c) = crap
+        && crap_measured == 0
+    {
+        let excluded = c["excludedCount"].as_u64().unwrap_or(0);
+        if excluded > 0 {
+            if c["pythonWithoutCoverage"] == true {
+                spots.push("~ CRAP: no Python coverage".to_string());
+            } else {
+                spots.push(format!("~ CRAP: Python only ({excluded} excl)"));
+            }
         }
     }
     if !skipped_names.is_empty() {
@@ -1254,22 +1486,45 @@ pub fn format_verify_report(record: &Value) -> String {
 
 /// Concise, mobile-first static dependency rule summary.
 pub fn format_rules_report(result: &Value) -> String {
-    let state = result["state"].as_str().unwrap_or("not_checked");
+    let config_state = result["configState"].as_str().unwrap_or("");
+    let rule_count = rule_count_of(result);
     let added = result["added"].as_array().map_or(0, Vec::len);
     let unresolved = result["limits"]["unresolved"]
         .as_u64()
         .or_else(|| result["unresolved"].as_u64())
         .unwrap_or(0);
-    let mut lines = vec![format!(
-        "PEEKUMI RULES  {}",
-        if added > 0 { "✗ FAIL" } else { "✓ PASS" }
-    )];
-    lines.push(format!(
-        "{state} · {added} break{} · {} unresolved",
-        if added == 1 { "" } else { "s" },
-        format_comma(unresolved)
-    ));
-    if let Some(breaks) = result["added"].as_array() {
+    let unanalysed = result["limits"]["unanalysed"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let warnings = result["limits"]["warnings"].as_array().map_or(0, Vec::len);
+
+    let badge = if added > 0 {
+        "✗ FAIL"
+    } else if config_state == "invalid" {
+        "! INVALID"
+    } else if config_state == "not configured" {
+        "~ NONE"
+    } else {
+        "✓ PASS"
+    };
+    let mut lines = vec![format!("PEEKUMI RULES  {badge}")];
+    if config_state == "not configured" {
+        lines.push("none configured".to_string());
+    } else if config_state == "invalid" {
+        if let Some(reason) = result["reason"].as_str().filter(|s| !s.is_empty()) {
+            lines.push(truncate_chars(reason, 36));
+        }
+    } else {
+        lines.push(format!(
+            "{rule_count} rule{} · {added} break{}",
+            if rule_count == 1 { "" } else { "s" },
+            if added == 1 { "" } else { "s" }
+        ));
+    }
+    if let Some(breaks) = result["added"].as_array()
+        && !breaks.is_empty()
+    {
+        lines.push(String::new());
         for b in breaks.iter().take(10) {
             lines.push(b["source"]["path"].as_str().unwrap_or("").to_string());
             lines.push(format!(
@@ -1282,6 +1537,30 @@ pub fn format_rules_report(result: &Value) -> String {
                 b["rule"].as_str().unwrap_or("rule")
             ));
         }
+    }
+
+    let mut spots = Vec::new();
+    if unresolved > 0 {
+        spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
+    }
+    if unanalysed > 0 {
+        spots.push(format!(
+            "~ {unanalysed} file{} not analysed",
+            if unanalysed == 1 { "" } else { "s" }
+        ));
+    }
+    if warnings > 0 {
+        spots.push(format!(
+            "~ {warnings} rule warning{}",
+            if warnings == 1 { "" } else { "s" }
+        ));
+    }
+    lines.push(String::new());
+    lines.push("BLIND SPOTS".to_string());
+    if spots.is_empty() {
+        lines.push("✓ none detected".to_string());
+    } else {
+        lines.extend(spots);
     }
     lines.join("\n")
 }
@@ -2189,5 +2468,70 @@ mod tests {
                 .contains("from db.store import query")
         );
         let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+    }
+
+    #[test]
+    fn format_receipt_shows_checks_rules_crap_and_blind_spots() {
+        let record = json!({
+            "id": "v1234567890abcd",
+            "state": "passed",
+            "start": "aaaaaaa000000000000000000000000000000000",
+            "head": "bbbbbbb000000000000000000000000000000000",
+            "headIsWorktree": true,
+            "workingTreePaths": ["app/auth.py"],
+            "configCommit": "aaaaaaa000000000000000000000000000000000",
+            "sandbox": { "engine": "seatbelt" },
+            "checks": [{
+                "id": "unit",
+                "name": "JS tests",
+                "matched": true,
+                "observed": "passed",
+                "durationMs": 1200,
+                "output": "18 passed"
+            }],
+            "rules": {
+                "state": "limited",
+                "configState": "evaluated",
+                "ruleCount": 21,
+                "addedCount": 0,
+                "added": [],
+                "limits": { "unresolved": 11231, "unanalysed": [], "warnings": [] }
+            },
+            "crap": {
+                "threshold": 30.0,
+                "functionsMeasured": 2,
+                "riskyCount": 1,
+                "topRisky": [{ "path": "app/auth.py", "name": "login", "crap": 42.3 }],
+                "excludedCount": 0,
+                "pythonWithoutCoverage": false
+            }
+        });
+        let text = format_receipt(&record, None);
+        assert!(text.contains("PEEKUMI  ✓ PASS"), "{text}");
+        assert!(text.contains("[████████████] 1/1 · 0 breaks"), "{text}");
+        assert!(
+            text.contains("RULES\n✓ 21 rules · 0 added breaks"),
+            "{text}"
+        );
+        assert!(text.contains("CRAP RISK  (1 risky >=30)"), "{text}");
+        assert!(text.contains("✗ app/auth.py::login  42.3"), "{text}");
+        assert!(text.contains("~ 11,231 unresolved links"), "{text}");
+        assert!(text.contains("receipt: v1234567890abcd"), "{text}");
+
+        // Older persisted receipts without rules explicitly say "~ not checked"
+        let legacy = json!({
+            "id": "vlegacy",
+            "state": "passed",
+            "start": "aaaaaaa000000000000000000000000000000000",
+            "head": "bbbbbbb000000000000000000000000000000000",
+            "configCommit": "aaaaaaa000000000000000000000000000000000",
+            "sandbox": { "engine": "seatbelt" },
+            "checks": []
+        });
+        let legacy_text = format_receipt(&legacy, None);
+        assert!(
+            legacy_text.contains("RULES\n~ not checked"),
+            "{legacy_text}"
+        );
     }
 }

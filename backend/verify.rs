@@ -970,6 +970,24 @@ pub fn read_run(state: &Path, id: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// Persists static rule check and CRAP summaries onto an existing verification receipt.
+pub fn attach_extras(
+    state: &Path,
+    id: &str,
+    rules: Option<&Value>,
+    crap: Option<&Value>,
+) -> Result<Value> {
+    let mut record = read_run(state, id)?;
+    if let Some(r) = rules {
+        record["rules"] = r.clone();
+    }
+    if let Some(c) = crap {
+        record["crap"] = c.clone();
+    }
+    save_record(state, id, &record)?;
+    Ok(record)
+}
+
 /// Lists persisted verification runs, newest first, optionally filtered by `start`, `head`, or task `run_id`.
 pub fn list_runs(
     state: &Path,
@@ -2488,7 +2506,7 @@ pub fn cli(args: Vec<String>) -> ! {
         trial_head_checks: false,
         acceptance: None,
     };
-    let record = match run_sync(&req) {
+    let mut record = match run_sync(&req) {
         Ok(r) => r,
         Err(e) => {
             if opts.json {
@@ -2499,17 +2517,36 @@ pub fn cli(args: Vec<String>) -> ! {
             std::process::exit(2);
         }
     };
+    if let Ok(harness) = crate::harness::Harness::open(&opts.directory, &opts.state_dir) {
+        let _ = harness.attach_static_checks(&mut record);
+    }
     if opts.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&record).unwrap_or_default()
         );
     } else {
-        println!("{}", crate::harness::format_verify_report(&record));
+        println!(
+            "{}",
+            record["report"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::harness::format_verify_report(&record))
+        );
     }
+    let added_breaks = record["rules"]["addedCount"]
+        .as_u64()
+        .or_else(|| record["rules"]["added"].as_array().map(|a| a.len() as u64))
+        .unwrap_or(0);
     let code = match record["state"].as_str() {
-        Some("passed") => 0,
         Some("failed") => 1,
+        Some("passed") => {
+            if added_breaks > 0 {
+                1
+            } else {
+                0
+            }
+        }
         _ => 2,
     };
     std::process::exit(code);
