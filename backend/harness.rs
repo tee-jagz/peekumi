@@ -718,6 +718,40 @@ impl Harness {
             }
         }
 
+        // 5. Optional Cursor project rule in `.cursor/rules/peekumi.mdc` (never modifies `.git/hooks`).
+        if opts.cursor {
+            let cursor_dir = self.repo.join(".cursor").join("rules");
+            let rule_path = cursor_dir.join("peekumi.mdc");
+            if rule_path.exists() && !opts.force {
+                skipped.push(
+                    ".cursor/rules/peekumi.mdc already exists (pass --force to overwrite)"
+                        .to_string(),
+                );
+            } else {
+                let rule_text = concat!(
+                    "---\n",
+                    "description: Verify code edits with Peekumi before concluding\n",
+                    "alwaysApply: true\n",
+                    "---\n\n",
+                    "Before concluding any code change, run Peekumi's `verify_all` MCP tool ",
+                    "(or `peekumi hook .` in the terminal) to run sandboxed checks, static ",
+                    "dependency rules, secret scanning, and CRAP risk analysis against uncommitted ",
+                    "edits. Fix any failures or rule breaks, then include the returned receipt ",
+                    "verbatim in your final reply.\n"
+                );
+                if !opts.dry_run {
+                    std::fs::create_dir_all(&cursor_dir)?;
+                    std::fs::write(&rule_path, rule_text)?;
+                }
+                actions.push(if opts.dry_run {
+                    "Would write Cursor verification rule in `.cursor/rules/peekumi.mdc`"
+                        .to_string()
+                } else {
+                    "Wrote Cursor verification rule in `.cursor/rules/peekumi.mdc`".to_string()
+                });
+            }
+        }
+
         let needs_prepare = starter["checks"]["prepare"].is_object();
         let mut next = vec![
             "Review `.peekumi.json` and commit it (Peekumi only trusts committed config): `git add .peekumi.json .gitignore && git commit -m \"Add Peekumi checks\"`".to_string(),
@@ -747,6 +781,7 @@ impl Harness {
 pub struct InitOptions {
     pub dry_run: bool,
     pub hook: bool,
+    pub cursor: bool,
     pub no_mcp: bool,
     pub force: bool,
 }
@@ -799,6 +834,7 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
 
     let mut items: Vec<Value> = Vec::new();
     let mut prepare: Option<Value> = None;
+    let mut new_tests: Option<Value> = None;
 
     // 1. Node / TypeScript (root package.json)
     if let Ok(raw) = std::fs::read_to_string(repo.join("package.json"))
@@ -867,6 +903,22 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
                     "command": ["npm", "test"],
                     "timeoutSeconds": 180,
                 }));
+                if test_script.contains("vitest") {
+                    new_tests = Some(json!({
+                        "command": ["npx", "--no-install", "vitest", "run", "{files}"],
+                        "timeoutSeconds": 120,
+                    }));
+                } else if test_script.contains("jest") {
+                    new_tests = Some(json!({
+                        "command": ["npx", "--no-install", "jest", "{files}"],
+                        "timeoutSeconds": 120,
+                    }));
+                } else if test_script.contains("node --test") {
+                    new_tests = Some(json!({
+                        "command": ["node", "--test", "{files}"],
+                        "timeoutSeconds": 120,
+                    }));
+                }
             }
         }
     }
@@ -911,6 +963,12 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
                 "command": ["pytest", "-q"],
                 "timeoutSeconds": 180,
             }));
+            if new_tests.is_none() {
+                new_tests = Some(json!({
+                    "command": ["pytest", "-q", "{files}"],
+                    "timeoutSeconds": 120,
+                }));
+            }
         }
     }
 
@@ -933,6 +991,9 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
         let mut checks = json!({ "items": items });
         if let Some(prep) = prepare {
             checks["prepare"] = prep;
+        }
+        if let Some(nt) = new_tests {
+            checks["newTests"] = nt;
         }
         // Only embed checks if they pass the exact same strict validator used at runtime.
         if rules::parse_checks(&checks).is_ok() {
@@ -1128,6 +1189,14 @@ fn rule_count_of(r: &Value) -> u64 {
         .unwrap_or(0)
 }
 
+fn format_compact_count(n: u64) -> String {
+    if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
 /// Builds a compact rule-check summary suitable for persisting on a verification receipt.
 fn compact_rules_summary(r: &Value) -> Value {
     let rule_count = rule_count_of(r);
@@ -1144,6 +1213,8 @@ fn compact_rules_summary(r: &Value) -> Value {
         "added": r["added"],
         "limits": {
             "unresolved": r["limits"]["unresolved"],
+            "internalUnresolved": r["limits"]["internalUnresolved"],
+            "externalUnresolved": r["limits"]["externalUnresolved"],
             "unanalysed": r["limits"]["unanalysed"],
             "warnings": r["limits"]["warnings"],
             "gaps": r["limits"]["gaps"],
@@ -1155,7 +1226,10 @@ fn compact_rules_summary(r: &Value) -> Value {
 /// Builds a compact CRAP-score summary suitable for persisting on a verification receipt.
 fn compact_crap_summary(c: &Value) -> Value {
     let functions = c["functions"].as_array().cloned().unwrap_or_default();
-    let measured = functions.iter().filter(|f| f["after"].is_object()).count();
+    let measured = functions
+        .iter()
+        .filter(|f| f["after"]["state"].as_str() == Some("measured"))
+        .count();
     let top_risky: Vec<Value> = functions
         .iter()
         .filter(|f| f["risky"] == true)
@@ -1165,14 +1239,25 @@ fn compact_crap_summary(c: &Value) -> Value {
                 "path": f["path"],
                 "name": f["name"],
                 "crap": f["after"]["crap"],
-                "coveragePct": f["after"]["coveragePct"],
+                "coverage": f["after"]["coverage"],
             })
         })
         .collect();
     let excluded = c["excludedFiles"].as_array().cloned().unwrap_or_default();
-    let python_without_cov = excluded.iter().any(|e| {
-        e["language"].as_str() == Some("python") && e["status"].as_str() != Some("removed")
-    });
+    let supported_uncovered = excluded
+        .iter()
+        .filter(|e| {
+            let lang = e["language"].as_str().unwrap_or("");
+            crate::crap::is_supported_language(lang) && e["status"].as_str() != Some("removed")
+        })
+        .count();
+    let unsupported_count = excluded
+        .iter()
+        .filter(|e| {
+            let lang = e["language"].as_str().unwrap_or("");
+            !crate::crap::is_supported_language(lang) && lang != "non-code"
+        })
+        .count();
     json!({
         "threshold": c["threshold"],
         "filesChanged": c["filesChanged"],
@@ -1181,7 +1266,8 @@ fn compact_crap_summary(c: &Value) -> Value {
         "riskyCount": c["riskyCount"],
         "topRisky": top_risky,
         "excludedCount": excluded.len(),
-        "pythonWithoutCoverage": python_without_cov,
+        "supportedUncoveredCount": supported_uncovered,
+        "unsupportedCount": unsupported_count,
     })
 }
 
@@ -1209,7 +1295,15 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         && !(rules_state == "not checked" && rules_config_state != "invalid")
         && (rule_count > 0 || added_breaks > 0 || rules_config_state == "invalid");
 
-    let overall_failed = v_state == "failed" || added_breaks > 0;
+    let secret_findings = record["secrets"]["findings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let secret_count = record["secrets"]["count"]
+        .as_u64()
+        .unwrap_or(secret_findings.len() as u64);
+
+    let overall_failed = v_state == "failed" || added_breaks > 0 || secret_count > 0;
     let header_badge = if overall_failed {
         "✗ FAIL"
     } else if v_state == "blocked" {
@@ -1361,6 +1455,19 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         }
     }
 
+    // SECRETS — shown prominently whenever leaked credentials appear in the diff.
+    if secret_count > 0 {
+        lines.push(String::new());
+        lines.push(format!("SECRETS  ! {secret_count} LEAKED"));
+        for f in secret_findings.iter().take(5) {
+            let p = f["path"].as_str().unwrap_or("");
+            let ln = f["line"].as_u64().unwrap_or(0);
+            let kind = f["kind"].as_str().unwrap_or("secret");
+            let loc = truncate_chars(&format!("{p}:{ln}"), 20);
+            lines.push(format!("✗ {loc}  {kind}"));
+        }
+    }
+
     // CRAP RISK — shown when sandboxed coverage measured changed functions.
     let crap = record.get("crap").filter(|v| v.is_object());
     let crap_measured = crap
@@ -1390,9 +1497,25 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     // BLIND SPOTS — always shown so unverified areas stay explicit.
     let mut spots = Vec::new();
     if let Some(r) = effective_rules {
-        let unresolved = r["limits"]["unresolved"].as_u64().unwrap_or(0);
-        if unresolved > 0 {
-            spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
+        let has_split = r["limits"]["internalUnresolved"].is_u64()
+            || r["limits"]["externalUnresolved"].is_u64();
+        if has_split {
+            let internal = r["limits"]["internalUnresolved"].as_u64().unwrap_or(0);
+            let external = r["limits"]["externalUnresolved"].as_u64().unwrap_or(0);
+            if internal > 0 {
+                spots.push(format!("~ {} internal unresolved", format_comma(internal)));
+            }
+            if external > 0 {
+                spots.push(format!(
+                    "~ {} external/stdlib calls",
+                    format_compact_count(external)
+                ));
+            }
+        } else {
+            let unresolved = r["limits"]["unresolved"].as_u64().unwrap_or(0);
+            if unresolved > 0 {
+                spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
+            }
         }
         let unanalysed = r["limits"]["unanalysed"].as_array().map_or(0, Vec::len);
         if unanalysed > 0 {
@@ -1412,13 +1535,18 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     if let Some(c) = crap
         && crap_measured == 0
     {
-        let excluded = c["excludedCount"].as_u64().unwrap_or(0);
-        if excluded > 0 {
-            if c["pythonWithoutCoverage"] == true {
-                spots.push("~ CRAP: no Python coverage".to_string());
-            } else {
-                spots.push(format!("~ CRAP: Python only ({excluded} excl)"));
-            }
+        let uncovered = c["supportedUncoveredCount"].as_u64().unwrap_or(0);
+        let unsupported = c["unsupportedCount"].as_u64().unwrap_or(0);
+        if uncovered > 0 {
+            spots.push(format!(
+                "~ CRAP: {uncovered} file{} uncovered",
+                if uncovered == 1 { "" } else { "s" }
+            ));
+        } else if unsupported > 0 {
+            spots.push(format!("~ CRAP: {unsupported} unsupported lang"));
+        } else if c["excludedCount"].as_u64().unwrap_or(0) > 0 && c["pythonWithoutCoverage"] == true
+        {
+            spots.push("~ CRAP: no coverage data".to_string());
         }
     }
     if !skipped_names.is_empty() {
@@ -1430,6 +1558,20 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     }
     if record["configChanged"] == true {
         spots.push("! config changed (.peekumi.json)".to_string());
+    }
+    if let Some(dyn_files) = record["dynamicImportFiles"].as_array()
+        && !dyn_files.is_empty()
+    {
+        let first = dyn_files[0].as_str().unwrap_or("");
+        let extra = if dyn_files.len() > 1 {
+            format!(" +{}", dyn_files.len() - 1)
+        } else {
+            String::new()
+        };
+        spots.push(format!(
+            "! dynamic import: {}",
+            truncate_chars(&format!("{first}{extra}"), 18)
+        ));
     }
     if let Some(tests) = record["tamper"]["tests"].as_array()
         && !tests.is_empty()
@@ -1540,7 +1682,21 @@ pub fn format_rules_report(result: &Value) -> String {
     }
 
     let mut spots = Vec::new();
-    if unresolved > 0 {
+    let has_split = result["limits"]["internalUnresolved"].is_u64()
+        || result["limits"]["externalUnresolved"].is_u64();
+    if has_split {
+        let internal = result["limits"]["internalUnresolved"].as_u64().unwrap_or(0);
+        let external = result["limits"]["externalUnresolved"].as_u64().unwrap_or(0);
+        if internal > 0 {
+            spots.push(format!("~ {} internal unresolved", format_comma(internal)));
+        }
+        if external > 0 {
+            spots.push(format!(
+                "~ {} external/stdlib calls",
+                format_compact_count(external)
+            ));
+        }
+    } else if unresolved > 0 {
         spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
     }
     if unanalysed > 0 {
@@ -1660,7 +1816,7 @@ pub fn mcp_tools() -> Value {
         },
         {
             "name": "crap_scores",
-            "description": "Compute before/after CRAP scores from sandboxed LCOV coverage recorded for the compared commits (Python only; explicitly lists excluded non-Python files).",
+            "description": "Compute before/after CRAP risk scores for Python, JS/TS, and Rust functions from sandboxed LCOV coverage recorded for the compared commits (explicitly lists uncovered or unsupported files).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1972,6 +2128,9 @@ struct InitCli {
     /// Also add a Claude Code Stop hook (`peekumi hook .`) in `.claude/settings.json`.
     #[arg(long)]
     hook: bool,
+    /// Also write a Cursor verification rule in `.cursor/rules/peekumi.mdc`.
+    #[arg(long)]
+    cursor: bool,
     /// Skip writing `.mcp.json`.
     #[arg(long)]
     no_mcp: bool,
@@ -1985,12 +2144,13 @@ struct InitCli {
     state_dir: PathBuf,
 }
 
-/// Entry point for `peekumi init [directory] [--dry-run] [--hook] [--no-mcp] [--force] [--json]`.
+/// Entry point for `peekumi init [directory] [--dry-run] [--hook] [--cursor] [--no-mcp] [--force] [--json]`.
 pub fn init_cli(args: Vec<String>) -> ! {
     let opts = InitCli::parse_from(args);
     let init_opts = InitOptions {
         dry_run: opts.dry_run,
         hook: opts.hook,
+        cursor: opts.cursor,
         no_mcp: opts.no_mcp,
         force: opts.force,
     };

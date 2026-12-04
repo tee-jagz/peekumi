@@ -38,6 +38,21 @@ for idx, text in enumerate(src_lines, start=1):
         continue
     out.append(f"DA:{idx},{counts.get(idx, 0)}")
 out.append("end_of_record")
+
+# Also emit real LCOV records for view.ts and lib.rs so JS/TS and Rust CRAP scoring are verified end-to-end.
+for extra_path, hit_first_only in [("view.ts", True), ("lib.rs", True)]:
+    p = pathlib.Path(extra_path)
+    if p.exists():
+        out.append("TN:")
+        out.append(f"SF:{extra_path}")
+        for idx, text in enumerate(p.read_text().splitlines(), start=1):
+            s = text.strip()
+            if not s or s.startswith("//"):
+                continue
+            hits = 1 if (hit_first_only and idx <= 2) else 0
+            out.append(f"DA:{idx},{hits}")
+        out.append("end_of_record")
+
 pathlib.Path("coverage").mkdir(exist_ok=True)
 pathlib.Path("coverage/lcov.info").write_text("\\n".join(out) + "\\n")
 print("LCOV_WRITTEN")
@@ -113,15 +128,35 @@ test("CRAP reports exact before and after scores for changed Python functions an
   await writeFile(path.join(dir, "run_cov.py"), LCOV_RUNNER);
   await writeFile(path.join(dir, "calc.py"), CALC_BEFORE);
   await writeFile(path.join(dir, "test_calc.py"), TEST_CALC);
-  await writeFile(path.join(dir, "view.ts"), "export const x = 1;\n");
-  await writeFile(path.join(dir, "lib.rs"), "pub fn a() -> i32 { 1 }\n");
+  await writeFile(
+    path.join(dir, "view.ts"),
+    "export function formatLabel(v: number): string {\n  return String(v);\n}\n",
+  );
+  await writeFile(
+    path.join(dir, "lib.rs"),
+    "pub fn score(x: i32) -> i32 {\n    x + 1\n}\n",
+  );
+  await writeFile(
+    path.join(dir, "worker.go"),
+    "package main\nfunc work() int { return 1 }\n",
+  );
   await git(dir, "add", ".");
   await git(dir, "commit", "-qm", "Base commit");
   const start = (await git(dir, "rev-parse", "HEAD")).toString().trim();
 
   await writeFile(path.join(dir, "calc.py"), CALC_AFTER);
-  await writeFile(path.join(dir, "view.ts"), "export const x = 2;\n");
-  await writeFile(path.join(dir, "lib.rs"), "pub fn a() -> i32 { 2 }\n");
+  await writeFile(
+    path.join(dir, "view.ts"),
+    "export function formatLabel(v: number): string {\n  if (v < 0) return 'neg';\n  if (v === 0) return 'zero';\n  if (v > 100 && v < 200) return 'mid';\n  if (v >= 200 || v === 99) return 'big';\n  return v > 10 ? 'tens' : 'small';\n}\n",
+  );
+  await writeFile(
+    path.join(dir, "lib.rs"),
+    "pub fn score(x: i32) -> i32 {\n    if x < 0 { return 0; }\n    match x {\n        0 => 1,\n        1 => 2,\n        2 => 3,\n        3 => 4,\n        4 => 5,\n        5 => 6,\n        _ => x,\n    }\n}\n",
+  );
+  await writeFile(
+    path.join(dir, "worker.go"),
+    "package main\nfunc work() int { return 2 }\n",
+  );
   await git(dir, "add", ".");
   await git(dir, "commit", "-qm", "Add uncovered complex branches");
   const head = (await git(dir, "rev-parse", "HEAD")).toString().trim();
@@ -161,11 +196,11 @@ test("CRAP reports exact before and after scores for changed Python functions an
   const data = await response.json();
 
   assert.equal(data.threshold, 30, JSON.stringify(data));
-  assert.equal(data.filesChanged, 3, JSON.stringify(data));
-  assert.equal(data.filesAnalysed, 1, JSON.stringify(data));
-  assert.equal(data.riskyCount, 1, JSON.stringify(data));
+  assert.equal(data.filesChanged, 4, JSON.stringify(data));
+  assert.equal(data.filesAnalysed, 3, JSON.stringify(data));
+  assert.ok(data.riskyCount >= 2, JSON.stringify(data));
 
-  // Python function has measured before (low CRAP) and after (risky CRAP > 30).
+  // Python, TypeScript, and Rust functions all get real before/after CRAP scores from LCOV.
   const fn = data.functions.find((f) => f.key === "calc.py::price");
   assert.ok(fn, JSON.stringify(data));
   assert.equal(fn.before.state, "measured");
@@ -184,9 +219,19 @@ test("CRAP reports exact before and after scores for changed Python functions an
   assert.equal(fn.after.checkId, "py-cov");
   assert.equal(fn.after.artifactPath, "coverage/lcov.info");
 
-  // Non-Python changed files explicitly report "CRAP not available" with their language reason.
-  const tsExcl = data.excludedFiles.find((e) => e.path === "view.ts");
-  const rsExcl = data.excludedFiles.find((e) => e.path === "lib.rs");
-  assert.ok(tsExcl && /CRAP not available for typescript/i.test(tsExcl.reason));
-  assert.ok(rsExcl && /CRAP not available for rust/i.test(rsExcl.reason));
+  const tsFn = data.functions.find((f) => f.key === "view.ts::formatLabel");
+  assert.ok(tsFn && tsFn.after.state === "measured", JSON.stringify(tsFn));
+  assert.ok(tsFn.after.complexity >= 6, JSON.stringify(tsFn));
+
+  const rsFn = data.functions.find((f) => f.key === "lib.rs::score");
+  assert.ok(rsFn && rsFn.after.state === "measured", JSON.stringify(rsFn));
+  assert.ok(rsFn.after.complexity >= 7, JSON.stringify(rsFn));
+  assert.equal(rsFn.after.risky, true);
+
+  // Unsupported languages (like Go) still explicitly report "CRAP not available".
+  const goExcl = data.excludedFiles.find((e) => e.path === "worker.go");
+  assert.ok(
+    goExcl && /CRAP not available for go/i.test(goExcl.reason),
+    JSON.stringify(data.excludedFiles),
+  );
 });

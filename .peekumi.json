@@ -322,6 +322,19 @@
       "timeoutSeconds": 300,
       "cacheKey": ["Cargo.lock", "package-lock.json"]
     },
+    "newTests": {
+      "command": ["node", "--test", "{files}"],
+      "timeoutSeconds": 120,
+      "paths": [
+        "test/cloudflare.test.mjs",
+        "test/model.test.mjs",
+        "test/pilot.test.mjs",
+        "test/release.test.mjs",
+        "test/tunnel.test.mjs",
+        "test/ui.test.mjs",
+        "test/workflow-presentation.test.mjs"
+      ]
+    },
     "items": [
       {
         "id": "prettier",
@@ -343,12 +356,11 @@
         "id": "unit-js",
         "name": "JavaScript unit tests",
         "command": [
-          "node",
-          "--test",
-          "test/model.test.mjs",
-          "test/pilot.test.mjs",
-          "test/ui.test.mjs"
+          "sh",
+          "-c",
+          "mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/js-lcov.info --test-reporter=spec --test-reporter-destination=stdout test/cloudflare.test.mjs test/model.test.mjs test/pilot.test.mjs test/release.test.mjs test/tunnel.test.mjs test/ui.test.mjs test/workflow-presentation.test.mjs"
         ],
+        "coverage": "coverage/js-lcov.info",
         "timeoutSeconds": 120
       },
       {

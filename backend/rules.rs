@@ -43,6 +43,7 @@ pub struct PrepareSpec {
 pub struct NewTestSpec {
     pub command: Vec<String>,
     pub timeout_seconds: u64,
+    pub paths: Vec<String>,
     pub test_support_globs: Vec<String>,
 }
 /// Owner-authored shell-free acceptance check bound into `approvalRecord`.
@@ -270,8 +271,9 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             .as_object()
             .context("checks.newTests must be an object")?;
         ensure!(
-            nobj.keys()
-                .all(|k| ["command", "timeoutSeconds", "testSupportGlobs"].contains(&k.as_str())),
+            nobj.keys().all(|k| {
+                ["command", "timeoutSeconds", "paths", "testSupportGlobs"].contains(&k.as_str())
+            }),
             "Unknown checks.newTests field"
         );
         let command = command_argv(&nt["command"], "checks.newTests.command")?;
@@ -282,6 +284,7 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
         Some(NewTestSpec {
             command,
             timeout_seconds: timeout_value(&nt["timeoutSeconds"], DEFAULT_CHECK_TIMEOUT_SECS)?,
+            paths: glob_patterns(&nt["paths"], "checks.newTests.paths", 32)?,
             test_support_globs: glob_patterns(
                 &nt["testSupportGlobs"],
                 "checks.newTests.testSupportGlobs",
@@ -676,19 +679,35 @@ impl Rules {
             None => self.layer(rule, path).is_some(),
         })
     }
-    /// The number of relationships in `relations` that some rule looks at but that stayed
-    /// unresolved, so no rule can judge them. Each counts once, also when several rules look
-    /// at it.
-    pub fn unresolved_in_scope(&self, relations: &[Value]) -> usize {
-        relations
+    /// Splits unresolved relationships in scope into `(internal_unresolved, external_or_stdlib)`
+    /// so blind-spot summaries highlight real repo-internal ambiguity separately from stdlib or
+    /// third-party calls. Each counts once, also when several rules look at it.
+    pub fn unresolved_breakdown(&self, relations: &[Value], paths: &[&str]) -> (usize, usize) {
+        let roots: std::collections::BTreeSet<&str> = paths
             .iter()
-            .filter(|r| {
-                r["resolution"] != "resolved"
-                    && self.rules.iter().any(|rule| {
-                        self.in_scope(rule, &r["kind"], r["source"]["path"].as_str().unwrap_or(""))
-                    })
-            })
-            .count()
+            .filter_map(|p| p.split('/').next())
+            .filter(|r| !r.is_empty())
+            .collect();
+        let (mut internal, mut external) = (0usize, 0usize);
+        for r in relations {
+            if r["resolution"] == "resolved" {
+                continue;
+            }
+            let src = r["source"]["path"].as_str().unwrap_or("");
+            if !self
+                .rules
+                .iter()
+                .any(|rule| self.in_scope(rule, &r["kind"], src))
+            {
+                continue;
+            }
+            if is_internal_unresolved(r, &roots) {
+                internal += 1;
+            } else {
+                external += 1;
+            }
+        }
+        (internal, external)
     }
     /// The pairs of `paths` (source, target) that would break the only rule of `self`, and its
     /// kinds. `None` when it has no rule, or more than 200,000 pairs would need a check.
@@ -810,6 +829,37 @@ pub fn check_summary(check: &Value) -> String {
 /// "s" for a count other than 1.
 fn plural(n: u64) -> &'static str {
     if n == 1 { "" } else { "s" }
+}
+
+/// True when an unresolved relationship looks repo-internal (ambiguous repo match, relative/crate
+/// import, import starting with a tracked top-level folder, or shadowed local conflict) rather
+/// than an external package or standard-library call.
+fn is_internal_unresolved(r: &Value, roots: &std::collections::BTreeSet<&str>) -> bool {
+    if r["resolution"].as_str() == Some("ambiguous") {
+        return true;
+    }
+    let reason = r["reason"].as_str().unwrap_or("");
+    if reason.contains("Conflicting local") {
+        return true;
+    }
+    if r["kind"].as_str() == Some("imports") {
+        let target = r["target"].as_str().unwrap_or("");
+        if target.starts_with("./")
+            || target.starts_with("../")
+            || target.starts_with('/')
+            || target.starts_with("crate::")
+            || target.starts_with("super::")
+            || target.starts_with("self::")
+            || target.starts_with("$lib/")
+        {
+            return true;
+        }
+        let first = target.split(['/', '.', ':']).next().unwrap_or("");
+        if !first.is_empty() && roots.contains(first) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

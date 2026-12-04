@@ -714,6 +714,8 @@ impl Repository {
             "added": added.into_iter().take(50).collect::<Vec<_>>(),
             "limits": {
                 "unresolved": at_head["unresolvedInScope"],
+                "internalUnresolved": at_head["internalUnresolvedInScope"],
+                "externalUnresolved": at_head["externalUnresolvedInScope"],
                 "warnings": warnings,
                 "gaps": gaps,
                 "unanalysed": at_head["unanalysed"],
@@ -937,17 +939,18 @@ impl Repository {
         )
     }
     /// Computes before-and-after CRAP scores for changed Python functions between `base` and
-    /// `head`, using only coverage reports recorded by Peekumi's sandboxed verification runs.
-    /// Non-Python changed files stay explicit in `excludedFiles` with `"CRAP not available"`.
+    /// Computes before/after CRAP scores for changed Python, JS/TS, and Rust functions between
+    /// `base` and `head`, using only coverage reports recorded by Peekumi's sandboxed verification
+    /// runs. Unsupported changed files stay explicit in `excludedFiles` with `"CRAP not available"`.
     pub fn crap(&mut self, base: &str, head: &str) -> Result<Value> {
         let a = self.snapshot(base)?;
         let b = self.snapshot(head)?;
         let paths: BTreeSet<&String> = a.files.keys().chain(b.files.keys()).collect();
         let mut changed_files = Vec::new();
-        let mut before_py = Vec::new();
-        let mut after_py = Vec::new();
+        let mut before_supported = Vec::new();
+        let mut after_supported = Vec::new();
         let mut excluded = Vec::new();
-        let mut python_changed_paths = Vec::new();
+        let mut supported_changed_paths = Vec::new();
 
         for path in paths {
             let fa = a.files.get(path);
@@ -958,36 +961,30 @@ impl Repository {
             }
             changed_files.push((path.clone(), file_status));
             let lang = crate::crap::language_label(path);
-            if lang != "python" {
+            if !crate::crap::is_supported_language(lang) {
                 excluded.push(json!({
                     "path": path,
                     "language": lang,
                     "status": file_status,
-                    "reason": format!("CRAP not available for {lang} (supported for Python only)"),
+                    "reason": format!(
+                        "CRAP not available for {lang} (supported for Python, JS/TS, Rust)"
+                    ),
                 }));
                 continue;
             }
-            python_changed_paths.push((path.clone(), file_status));
+            supported_changed_paths.push((path.clone(), file_status, lang));
             if let Some(src) = fa.and_then(|f| f.source.as_ref()) {
-                before_py.push((path.clone(), src.clone()));
+                before_supported.push((path.clone(), src.clone(), lang));
             }
             if let Some(src) = fb.and_then(|f| f.source.as_ref()) {
-                after_py.push((path.clone(), src.clone()));
+                after_supported.push((path.clone(), src.clone(), lang));
             }
         }
 
-        let (before_scores, before_source, mut limits) = crate::crap::score_python_commit(
-            &self.state,
-            &self.parser_config.python,
-            &a.sha,
-            &before_py,
-        )?;
-        let (after_scores, after_source, after_limits) = crate::crap::score_python_commit(
-            &self.state,
-            &self.parser_config.python,
-            &b.sha,
-            &after_py,
-        )?;
+        let (before_scores, before_source, mut limits) =
+            crate::crap::score_commit(&self.state, &self.parser_config, &a.sha, &before_supported)?;
+        let (after_scores, after_source, after_limits) =
+            crate::crap::score_commit(&self.state, &self.parser_config, &b.sha, &after_supported)?;
         limits.extend(after_limits);
 
         let mut functions = Vec::new();
@@ -995,7 +992,7 @@ impl Repository {
         let mut analysed_files = BTreeSet::new();
         let mut risky_count = 0usize;
 
-        for (path, file_status) in &python_changed_paths {
+        for (path, file_status, lang) in &supported_changed_paths {
             let fa = a.files.get(path);
             let fb = b.files.get(path);
             let compared = compare_symbols(fa, fb);
@@ -1062,18 +1059,23 @@ impl Repository {
             } else if *file_status == "removed" {
                 excluded.push(json!({
                     "path": path,
-                    "language": "python",
+                    "language": lang,
                     "status": file_status,
-                    "reason": "Python file removed in head",
+                    "reason": format!("{lang} file removed in head"),
                 }));
             } else {
+                let reason = if after_source["state"] == "available" {
+                    "Coverage report does not include changed functions in this file"
+                } else {
+                    after_source["reason"]
+                        .as_str()
+                        .unwrap_or("No coverage data for changed functions")
+                };
                 excluded.push(json!({
                     "path": path,
-                    "language": "python",
+                    "language": lang,
                     "status": file_status,
-                    "reason": after_source["reason"]
-                        .as_str()
-                        .unwrap_or("No changed Python functions with coverage data"),
+                    "reason": reason,
                 }));
             }
         }
@@ -1365,7 +1367,10 @@ fn evaluate_rules(
                 let (coverage, warnings) = rules.coverage(values, &paths);
                 checks["coverage"] = json!(coverage);
                 checks["warnings"] = json!(warnings);
-                checks["unresolvedInScope"] = json!(rules.unresolved_in_scope(values));
+                let (internal_unres, external_unres) = rules.unresolved_breakdown(values, &paths);
+                checks["unresolvedInScope"] = json!(internal_unres + external_unres);
+                checks["internalUnresolvedInScope"] = json!(internal_unres);
+                checks["externalUnresolvedInScope"] = json!(external_unres);
                 checks["gapsInScope"] = json!(
                     gaps.iter()
                         .filter(|f| rules.watches(&f.path))
@@ -1420,6 +1425,7 @@ fn looks_like_source(path: &str) -> bool {
         "adoc",
         "json",
         "jsonc",
+        "webmanifest",
         "yaml",
         "yml",
         "toml",

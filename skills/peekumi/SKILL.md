@@ -13,18 +13,18 @@ Peekumi verifies uncommitted or committed Git changes in an OS sandbox (macOS Se
 2. Preview setup without writing files:
    - Via MCP: call `scan_repo` (read-only).
    - Via CLI: run `peekumi init --dry-run`.
-3. Show the detected starter `.peekumi.json` (checks + dependency groups/rules) to the user. If the user wants Peekumi initialized, run `peekumi init` (add `--hook` to also configure a Claude Code `Stop` hook in `.claude/settings.json`).
+3. Show the detected starter `.peekumi.json` (checks, `newTests` fail-to-pass runner, and dependency groups/rules) to the user. If the user wants Peekumi initialized, run `peekumi init` (add `--hook` for a Claude Code `Stop` hook in `.claude/settings.json`, or `--cursor` for `.cursor/rules/peekumi.mdc`).
 4. Remind the user to review and **commit** `.peekumi.json` (and `.gitignore`): Peekumi only loads checks and rules from a committed base commit, never from uncommitted edits.
 5. If `.peekumi.json` defines `checks.prepare`, run `peekumi verify --prepare` once after committing to seed the offline sandbox cache.
 
 ## 2. Iterative verification during development (no commit needed)
 
-- Call MCP tool `verify_all` (runs sandboxed checks + static dependency rules together), or `verify_changes` + `check_rules`, or run:
-  - `peekumi hook` — runs both sandboxed checks and static dependency rules and prints Peekumi's compact receipt (exit `0` pass, `1` fail/rule break, `2` blocked; add `--claude-stop` for Claude Code native Stop hook JSON).
-  - `peekumi verify` — snapshots uncommitted edits privately and runs sandboxed checks against committed `HEAD` config.
+- Call MCP tool `verify_all` (runs sandboxed checks, built-in diff secret scanning, static dependency rules, and CRAP risk together), or `verify_changes` + `check_rules`, or run:
+  - `peekumi hook` — runs sandboxed checks, secret scanning, static dependency rules, and CRAP risk and prints Peekumi's compact receipt (exit `0` pass, `1` fail/rule break/leaked secret, `2` blocked; add `--claude-stop` for Claude Code native Stop hook JSON).
+  - `peekumi verify` — snapshots uncommitted edits privately and runs sandboxed checks, secret scanning, rules, and CRAP against committed `HEAD` config.
   - `peekumi rules check` — checks static dependency rules on uncommitted edits.
   - `peekumi receipt [id]` — prints the latest persisted receipt (or inspects a specific receipt ID, `--full` for failed check logs).
-  - `peekumi crap` — reports before/after Python CRAP scores from sandboxed LCOV coverage.
+  - `peekumi crap` — reports before/after Python, JS/TS, and Rust CRAP risk scores from sandboxed LCOV coverage.
 - **Always quote Peekumi's verbatim receipt block** (including `CHECKS`, `RULES`, `BLIND SPOTS`, and `receipt: v...`) in a fenced code block in your final response to the user. Never paraphrase a blocked or failed receipt as passing.
 
 ## 3. Proposing new rules or checks (never weaken config)

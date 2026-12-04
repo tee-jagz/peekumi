@@ -533,8 +533,16 @@ test("scan_repo (MCP) is read-only and peekumi init bootstraps .peekumi.json, .g
   assert.ok(dry.json.actions.length >= 4);
   await assert.rejects(() => readFile(path.join(dir, ".peekumi.json")));
 
-  // 3. peekumi init --hook writes starter config, .gitignore, merges .mcp.json & .claude/settings.json
-  const init = runCli(["init", dir, "--state-dir", state, "--hook", "--json"]);
+  // 3. peekumi init --hook --cursor writes starter config (with newTests), .gitignore, merges .mcp.json, .claude/settings.json & .cursor/rules/peekumi.mdc
+  const init = runCli([
+    "init",
+    dir,
+    "--state-dir",
+    state,
+    "--hook",
+    "--cursor",
+    "--json",
+  ]);
   assert.equal(init.status, 0, init.stderr);
   assert.equal(init.json.dryRun, false);
 
@@ -547,6 +555,13 @@ test("scan_repo (MCP) is read-only and peekumi init bootstraps .peekumi.json, .g
   assert.equal(cfg.version, 1);
   assert.ok(cfg.groups.src);
   assert.ok(cfg.checks.items.some((c) => c.id === "unit-tests"));
+  assert.ok(cfg.checks.newTests?.command?.includes("{files}"));
+
+  const cursorRule = await readFile(
+    path.join(dir, ".cursor/rules/peekumi.mdc"),
+    "utf8",
+  );
+  assert.match(cursorRule, /verify_all/);
 
   const mcpJson = JSON.parse(
     await readFile(path.join(dir, ".mcp.json"), "utf8"),
@@ -560,8 +575,38 @@ test("scan_repo (MCP) is read-only and peekumi init bootstraps .peekumi.json, .g
   assert.ok(JSON.stringify(claudeSettings.hooks.Stop).includes("peekumi hook"));
 
   // 4. Re-running peekumi init is idempotent and does not overwrite existing config
-  const again = runCli(["init", dir, "--state-dir", state, "--hook", "--json"]);
+  const again = runCli([
+    "init",
+    dir,
+    "--state-dir",
+    state,
+    "--hook",
+    "--cursor",
+    "--json",
+  ]);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(again.json.actions.length, 0);
-  assert.ok(again.json.skipped.length >= 4);
+  assert.ok(again.json.skipped.length >= 5);
+});
+
+test("verification blocks leaked secrets without echoing values and flags dynamic imports in BLIND SPOTS", async (t) => {
+  const repo = await makeRepo();
+  t.after(() => repo.close());
+
+  const synthToken = ["ghp_", "9876543210AbCdEfGhIjKlMnOp"].join("");
+  await writeFile(
+    path.join(repo.dir, "ui/view.py"),
+    `import importlib\nTOKEN = "${synthToken}"\nmod = importlib.import_module("os")\ndef render():\n    return 1\n`,
+  );
+
+  const res = runCli(["verify", repo.dir, "--state-dir", repo.state]);
+  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.match(res.stdout, /PEEKUMI\s+✗ FAIL/);
+  assert.match(res.stdout, /SECRETS\s+! 1 LEAKED/);
+  assert.match(res.stdout, /GitHub token/);
+  assert.ok(
+    !res.stdout.includes(synthToken),
+    "Raw secret value must never be echoed in the receipt",
+  );
+  assert.match(res.stdout, /! dynamic import: ui\/view\.py/);
 });

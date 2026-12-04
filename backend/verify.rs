@@ -1065,6 +1065,10 @@ struct DiffSummary {
     standalone_tests: Vec<String>,
     /// Non-standalone-test files whose diff hunks edit inline tests (e.g. Rust `#[cfg(test)]`).
     inline_test_files: Vec<String>,
+    /// Masked high-confidence leaked secrets found in added diff lines.
+    secrets: Vec<Value>,
+    /// Non-test source files whose added lines introduce dynamic imports/requires/eval.
+    dynamic_import_files: Vec<String>,
 }
 
 /// Validates a relative path from Git diff before overlaying onto `start` (no `..`, no `/`, no `.git`).
@@ -1183,11 +1187,26 @@ fn collect_diff(
         }
     }
 
+    let mut secrets = Vec::new();
+    let mut dynamic_import_files = Vec::new();
+    if !present_in_head.is_empty()
+        && let Ok(patch) = git_env(
+            repo,
+            env,
+            &["diff", "--no-color", "-U0", "--end-of-options", start, head],
+        )
+    {
+        secrets = crate::review::scan_diff_secrets(&patch);
+        dynamic_import_files = crate::review::scan_diff_dynamic_imports(&patch);
+    }
+
     Ok(DiffSummary {
         all_paths,
         present_in_head,
         standalone_tests,
         inline_test_files,
+        secrets,
+        dynamic_import_files,
     })
 }
 
@@ -2040,10 +2059,17 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         .iter()
         .filter(|c| c["observed"] == "inconclusive")
         .count();
+    let secret_count = diff.secrets.len();
     let (final_state, summary, reason) = if let Some(ref block) = sandbox_failure {
         ("blocked", "Blocked by sandbox".to_string(), json!(block))
-    } else if any_failed || weak > 0 {
+    } else if any_failed || weak > 0 || secret_count > 0 {
         let mut parts = vec![format!("{passed} of {total} passed")];
+        if secret_count > 0 {
+            parts.push(format!(
+                "{secret_count} leaked secret{}",
+                if secret_count == 1 { "" } else { "s" }
+            ));
+        }
         if weak > 0 {
             parts.push(format!(
                 "{weak} weak test{}",
@@ -2103,6 +2129,11 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         "prepareResult": prepare_record,
         "acceptanceResult": acceptance_result,
         "inlineTestFiles": diff.inline_test_files,
+        "dynamicImportFiles": diff.dynamic_import_files,
+        "secrets": {
+            "count": diff.secrets.len(),
+            "findings": diff.secrets,
+        },
         "tamper": {
             "tests": tamper_tests,
             "ci": tamper_ci,
@@ -2216,6 +2247,9 @@ fn run_standalone_fail_to_pass(
 
     for (idx, rel) in diff.standalone_tests.iter().enumerate() {
         if !safe_overlay_path(rel) {
+            continue;
+        }
+        if !nt.paths.is_empty() && !nt.paths.iter().any(|g| crate::rules::matches(g, rel)) {
             continue;
         }
         let argv = expand_new_test_argv(&nt.command, rel);

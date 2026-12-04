@@ -19,7 +19,7 @@ pub struct Config {
 }
 impl Config {
     /// Builds the TypeScript helper path relative to the configured deployment root.
-    fn helper(&self) -> PathBuf {
+    pub(crate) fn helper(&self) -> PathBuf {
         self.root.join("backend/adapters/typescript_ast.mjs")
     }
 }

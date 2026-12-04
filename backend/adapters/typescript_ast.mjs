@@ -389,9 +389,122 @@ function jsAnalyze(file, source) {
   };
 }
 
+/** Computes McCabe cyclomatic complexity for top-level JS/TS functions and class methods. */
+function jsComplexity(file, source) {
+  const svelte = file.endsWith(".svelte");
+  const text = svelte ? svelteScripts(source) : source;
+  const tree = ts.createSourceFile(
+    svelte ? file + ".ts" : file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") || file.endsWith(".jsx")
+      ? ts.ScriptKind.TSX
+      : ts.ScriptKind.TS,
+  );
+  if (tree.parseDiagnostics.length) {
+    return {
+      functions: [],
+      error: ts.flattenDiagnosticMessageText(
+        tree.parseDiagnostics[0].messageText,
+        " ",
+      ),
+    };
+  }
+  function countBranches(body) {
+    let cc = 1;
+    function walk(node) {
+      switch (node.kind) {
+        case ts.SyntaxKind.IfStatement:
+        case ts.SyntaxKind.ForStatement:
+        case ts.SyntaxKind.ForInStatement:
+        case ts.SyntaxKind.ForOfStatement:
+        case ts.SyntaxKind.WhileStatement:
+        case ts.SyntaxKind.DoStatement:
+        case ts.SyntaxKind.CaseClause:
+        case ts.SyntaxKind.CatchClause:
+        case ts.SyntaxKind.ConditionalExpression:
+          cc += 1;
+          break;
+        case ts.SyntaxKind.BinaryExpression: {
+          const op = node.operatorToken.kind;
+          if (
+            op === ts.SyntaxKind.AmpersandAmpersandToken ||
+            op === ts.SyntaxKind.BarBarToken ||
+            op === ts.SyntaxKind.QuestionQuestionToken
+          ) {
+            cc += 1;
+          }
+          break;
+        }
+        default:
+          break;
+      }
+      ts.forEachChild(node, walk);
+    }
+    if (body) walk(body);
+    return cc;
+  }
+  const functions = [];
+  const pushFn = (node, name, body) => {
+    functions.push({
+      path: file,
+      name,
+      start: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1,
+      end: tree.getLineAndCharacterOfPosition(node.end).line + 1,
+      complexity: countBranches(body),
+    });
+  };
+  for (const node of tree.statements) {
+    if (ts.isFunctionDeclaration(node)) {
+      pushFn(node, node.name?.text || "default", node.body);
+    } else if (ts.isClassDeclaration(node)) {
+      const cls = node.name?.text || "default";
+      for (const member of node.members) {
+        if (
+          ts.isMethodDeclaration(member) ||
+          ts.isConstructorDeclaration(member) ||
+          ts.isGetAccessor(member) ||
+          ts.isSetAccessor(member)
+        ) {
+          pushFn(
+            member,
+            `${cls}.${member.name?.getText(tree) || "constructor"}`,
+            member.body,
+          );
+        }
+      }
+    } else if (ts.isVariableStatement(node)) {
+      for (const decl of node.declarationList.declarations) {
+        if (
+          decl.initializer &&
+          (ts.isArrowFunction(decl.initializer) ||
+            ts.isFunctionExpression(decl.initializer))
+        ) {
+          pushFn(decl, decl.name.getText(tree), decl.initializer.body);
+        }
+      }
+    }
+  }
+  return { functions, error: null };
+}
+
 if (process.argv.includes("--version"))
   console.log(ts.version + ":" + process.version);
-else {
+else if (process.argv.includes("--crap")) {
+  process.stdin.setEncoding("utf8");
+  let input = "";
+  for await (const part of process.stdin) input += part;
+  const payload = JSON.parse(input);
+  const functions = [];
+  const errors = [];
+  for (const file of payload.files || []) {
+    const res = jsComplexity(file.path, file.source);
+    functions.push(...res.functions);
+    if (res.error) errors.push({ path: file.path, error: res.error });
+  }
+  process.stdout.write(JSON.stringify({ functions, errors }));
+} else {
   process.stdin.setEncoding("utf8");
   let input = "";
   for await (const part of process.stdin) input += part;
