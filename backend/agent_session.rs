@@ -135,7 +135,7 @@ impl Workflow {
         text.push_str(&format!("\n## Dependency rules at start\n{rules}\n"));
         // The same check as a task's: the breaks that the session's own commits add.
         if graph {
-            text.push_str("\n## Rule check\nBefore you end a turn in which you committed changes, call check_rules (peekumi_graph). It returns the dependency-rule breaks that your commits add to the start commit. Fix each one, or tell the owner in your reply why the break is needed.\n");
+            text.push_str("\n## Rule check\nBefore you end a turn in which you committed changes, call check_rules (peekumi_graph). It returns the dependency-rule breaks that your commits add to the start commit. Diagnose and fix the root cause of each break (never apply a symptom workaround or weaken tests/rules), or tell the owner in your reply why the break is needed. If fixing the root cause requires a broader change than originally requested, clearly inform the owner in your final reply.\n");
         }
         text
     }

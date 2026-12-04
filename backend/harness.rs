@@ -73,6 +73,9 @@ fn resolve_state_dir(repo: &Path, state_dir: &Path) -> PathBuf {
     }
 }
 
+/// Root-cause-first fix-loop directive emitted whenever verification fails, degrades, or blocks.
+const FIX_LOOP_GUIDANCE: &str = "Diagnose and fix the root cause (never apply a symptom patch, silence warnings, or weaken tests or .peekumi.json), then re-verify. If fixing the root cause requires a broader change than originally requested, clearly inform the user in your final output (what the root cause was, why a wider change was needed, and what extra scope changed).";
+
 /// Shared headless harness context bound to one repository and state directory.
 #[derive(Clone, Debug)]
 pub struct Harness {
@@ -522,7 +525,7 @@ impl Harness {
             }
         );
         let report = format_receipt(&verify_rec, Some(&rules_rec));
-        Ok(json!({
+        let mut out = json!({
             "state": state,
             "exitCode": exit_code,
             "summary": summary,
@@ -531,7 +534,14 @@ impl Harness {
             "verify": verify_rec,
             "rules": rules_rec,
             "crap": crap_rec,
-        }))
+        });
+        let has_gaps = rules_rec["limits"]["gaps"]["head"]
+            .as_array()
+            .is_some_and(|g| !g.is_empty());
+        if exit_code != 0 || has_gaps {
+            out["fixGuidance"] = json!(FIX_LOOP_GUIDANCE);
+        }
+        Ok(out)
     }
 
     /// Reads one persisted verification receipt by ID (or the latest run when `id` is `None`).
@@ -730,8 +740,11 @@ impl Harness {
                     "Before concluding any code change, run Peekumi's `verify_all` MCP tool ",
                     "(or `peekumi hook .` in the terminal) to run sandboxed checks, static ",
                     "dependency rules, secret scanning, and CRAP risk analysis against uncommitted ",
-                    "edits. Fix any failures or rule breaks, then include the returned receipt ",
-                    "verbatim in your final reply.\n"
+                    "edits. When anything fails or degrades, diagnose and fix the underlying root ",
+                    "cause (never apply a symptom patch, silence warnings, or weaken tests/",
+                    "`.peekumi.json`) and re-verify. If fixing the root cause requires a broader ",
+                    "change than originally requested, clearly inform the user in your final reply. ",
+                    "Always include the returned receipt verbatim in your final reply.\n"
                 );
                 if !opts.dry_run {
                     std::fs::create_dir_all(&cursor_dir)?;
@@ -1797,7 +1810,7 @@ pub fn mcp_tools() -> Value {
     json!([
         {
             "name": "verify_all",
-            "description": "Run both Peekumi OS-sandboxed verification checks and static dependency rules in one call against uncommitted working-tree edits (default) or start..head. Returns a compact mobile-first visual receipt first (quote it verbatim to the user) plus structured JSON.",
+            "description": "Run Peekumi OS-sandboxed verification checks, diff secret scanning, static dependency rules, and CRAP risk in one call against uncommitted working-tree edits (default) or start..head. Returns a compact mobile-first visual receipt first (quote it verbatim to the user) plus structured JSON. On failure or degraded analysis, diagnose and fix the root cause (never patch symptoms or weaken tests/.peekumi.json) and clearly inform the user in your final reply if the root-cause fix required a broader change.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2466,7 +2479,10 @@ pub fn hook_cli(args: Vec<String>) -> ! {
                 let payload = if code == 0 {
                     json!({ "systemMessage": report })
                 } else {
-                    json!({ "decision": "block", "reason": report })
+                    json!({
+                        "decision": "block",
+                        "reason": format!("{report}\n\n{FIX_LOOP_GUIDANCE}"),
+                    })
                 };
                 println!("{}", payload);
                 std::process::exit(0);

@@ -25,9 +25,15 @@ Peekumi verifies uncommitted or committed Git changes in an OS sandbox (macOS Se
   - `peekumi rules check` — checks static dependency rules on uncommitted edits.
   - `peekumi receipt [id]` — prints the latest persisted receipt (or inspects a specific receipt ID, `--full` for failed check logs).
   - `peekumi crap` — reports before/after Python, JS/TS, and Rust CRAP risk scores from sandboxed LCOV coverage.
-- **Always quote Peekumi's verbatim receipt block** (including `CHECKS`, `RULES`, `BLIND SPOTS`, and `receipt: v...`) in a fenced code block in your final response to the user. Never paraphrase a blocked or failed receipt as passing.
+- **Always quote Peekumi's verbatim receipt block** (including `CHECKS`, `RULES`, `BLIND SPOTS`, and `receipt: v...`) in a fenced code block in your final response to the user. Never paraphrase a blocked, degraded, or failed receipt as passing.
 
-## 3. Proposing new rules or checks (never weaken config)
+## 3. Fixing failures (root cause first)
+
+- When any check, rule, secret scan, or parser fails or degrades, **diagnose and fix the underlying root cause** — do not apply a superficial symptom patch, silence a warning, or weaken tests/config just to turn the receipt green.
+- Re-run `verify_all` / `peekumi hook` after each root-cause fix until the receipt passes cleanly.
+- **Disclose bigger changes clearly:** If fixing the true root cause requires a broader refactor, architectural move, or touching files beyond the user's original request, **explicitly inform the user in your final output** — explain what the root cause was, why a wider change was needed instead of a quick patch, and what extra scope changed (or ask first if it alters public APIs or crosses major boundaries).
+
+## 4. Proposing new rules or checks (never weaken config)
 
 - Never edit or weaken `.peekumi.json` just to make a check or rule pass.
 - To suggest a new dependency rule, call `propose_rule` (or `peekumi rules propose --proposal '<json>'`). Peekumi trials it against the real static graph, rejects duplicates or covered rules, and saves it as a pending proposal for explicit owner confirmation.

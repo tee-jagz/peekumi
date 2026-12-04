@@ -235,6 +235,9 @@ test("iterative working-tree verify & hook gate run in sandbox without commits a
   assert.equal(claudeStopFail.status, 0);
   assert.equal(claudeStopFail.json.decision, "block");
   assert.match(claudeStopFail.json.reason, /PEEKUMI\s+✗ FAIL/);
+  assert.match(claudeStopFail.json.reason, /root cause/i);
+  assert.match(claudeStopFail.json.reason, /broader change/i);
+  assert.match(brokenRuleHook.json.fixGuidance, /root cause/i);
 
   // Restore valid ui/view.py -> --claude-stop emits systemMessage with PASS receipt
   await writeFile(
