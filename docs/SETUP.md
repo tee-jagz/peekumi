@@ -4,7 +4,8 @@ Peekumi keeps its current map and review workflow. One private server can examin
 
 ## Ask your agent
 
-“Set up Peekumi for these local repositories and make it accessible from my phone.” Give the agent this repository/distribution and `skills/peekumi-setup/SKILL.md`.
+- **Full PWA + phone setup:** “Set up Peekumi for these local repositories and make it accessible from my phone.” Give the agent this repository/distribution and `skills/peekumi-setup/SKILL.md`.
+- **Standalone verification harness (no PWA required):** Install Peekumi once; `install` / `upgrade` / `peekumi setup-agent` automatically links `~/.local/bin/peekumi`, installs `skills/peekumi/SKILL.md` into `~/.agents/skills/peekumi/` and `~/.claude/skills/peekumi/`, and (when `~/.gemini/config` exists) merges `"peekumi"` into `~/.gemini/config/mcp_config.json` for Antigravity. Then open any repository and ask your agent to set up Peekumi (or run `peekumi init [--hook] [--cursor]`). Set `PEEKUMI_SKIP_AGENT_SETUP=1` to skip `$HOME` agent integration during packaging or automated installs.
 
 ## Install
 

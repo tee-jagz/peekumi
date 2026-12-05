@@ -4,6 +4,17 @@ This file records the changes in each release of Peekumi. The format follows [Ke
 
 ## [Unreleased]
 
+### Standalone agent verification harness & layers
+
+- **Headless CLI & stdio MCP (`peekumi mcp`, `init`, `verify`, `hook`, `rules`, `crap`, `receipt`):** Verify uncommitted working-tree edits privately in an OS sandbox (macOS Seatbelt / Linux bubblewrap) against committed `.peekumi.json` without running the PWA or touching `.git`.
+- **Zero-context agent discovery:** `install`, `upgrade`, and `setup-agent` link `~/.local/bin/peekumi`, install `skills/peekumi/SKILL.md` for Antigravity, Claude Code, and Codex, and safely merge `"peekumi"` into `~/.gemini/config/mcp_config.json` when Antigravity is installed. Every MCP tool and prompt accepts an optional `repo` path argument.
+- **Mobile-first fail-honest receipts (≤ 36 chars wide):** Unified persisted receipts combining `CHECKS` (with readable `new_test` filenames and `PEEKUMI_SIGNAL:` custom check summaries), `RULES`, `SECRETS`, `CRAP RISK`, `AGENT REVIEWS`, and `BLIND SPOTS` across `verify`, `hook [--claude-stop]`, MCP `verify_all`, and `receipt`. Parser failures downgrade verdicts to `! DEGRADED` rather than a false green pass.
+- **Multi-language CRAP risk:** Expanded CRAP scoring from Python-only to Python, JavaScript/TypeScript/Svelte (`typescript_ast.mjs --crap`), and Rust (in-process `syn` visitor) using sandboxed LCOV coverage.
+- **Built-in diff secret scanner & dynamic-import detector:** Blocks leaked keys, tokens, private key headers, and hardcoded credentials without echoing raw secret values, and surfaces dynamic `import`/`require`/`eval` calls in `BLIND SPOTS`.
+- **Pluggable deterministic check layers & scoped semantic agent reviews:** Optional `layer` tags and `PEEKUMI_SIGNAL:` stdout summaries on `checks.items`, optional `paths` globs on `checks.newTests`, and a separate top-level `reviews` schema (`paths`, `prompt`, `advisory` / `blocking`) with MCP `propose_review` and `record_review` tools and explicit probabilistic disclosure.
+- **MCP prompts & root-cause-first fix loop:** Exposed live repo-hydrated MCP prompts (`audit-architecture`, `setup-verification`, `add-check-layer`), `--cursor` support in `peekumi init`, and root-cause-first + broader-change-disclosure guidance across `SKILL.md`, `--claude-stop`, `verify_all`, Cursor rules, built-in sessions, and fix proposals.
+- **Sharper static blind spots & state-dir safety:** Separated internal unresolved links from external/stdlib calls, classified `.webmanifest` as non-source data, stopped false warnings on matched zero-import isolation rules, unified bare executable resolution (`process::resolve_executable`), and excluded `.peekumi/`, `.strata/`, and custom in-repo state folders from working-tree snapshots.
+
 ### Proposed rules
 
 - **Propose rules** in Relations: the Ask agent audits the architecture and proposes the dependency rules that are missing and needed, with no fixed number. It gets the current rules and the earlier proposals, and it proposes only rules that are missing and needed. Each rule is one plain sentence with file names. It has a value (high, medium or low) and one engineering principle, for example Layering or Open-closed. The page shows two sections: **Finds a problem now** and **Guards against future mistakes**. A rule that another rule covers shows under it. The agent starts from the map, the folder descriptions and the current `.peekumi.json`. It gets each rule from the job of each part, not from the imports that exist now.

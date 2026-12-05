@@ -5,7 +5,7 @@ The production backend is Rust. The browser part stays plain JavaScript, HTML/CS
 1. `backend/main.rs` uses Axum/Tokio to serve embedded assets and the token-protected API. These features keep the current contract: constant-time token checks, same-origin pairing, HttpOnly sessions that expire, security headers, authenticated owner writes and negotiated gzip. A bounded queue sends repository operations to a dedicated thread. Compression uses the blocking-work pool of Tokio.
 2. `backend/engine.rs` reads Git trees/blobs, resolves imports, compares file and symbol identities, and supplies source/diffs. It keeps six immutable snapshots and six comparison results keyed by resolved commit pair and view. It resolves symbolic references on each request. Only commit SHAs that are already in the cache skip repeat resolution.
 
-   `backend/process.rs` runs fixed Git/parser subprocess commands. It pipes the input, drains the output and applies a 30-second timeout. It never executes inspected code.
+   `backend/process.rs` runs fixed Git/parser subprocess commands with one shared executable resolver (`resolve_executable`: bundled sibling → `PATH` → standard macOS/Linux toolchain directories, preserving explicit paths verbatim). It pipes the input, drains the output and applies a 30-second timeout. It never executes inspected code.
 3. `backend/index.rs` owns a SQLite syntax index for each repository in the private state directory. Its content keys include the Git blob identity, the language and the parser version. It keeps up to 128 MiB of analysis payload. If persistence fails, it uses memory instead. It resolves imports again for each tree. Rust uses `index-rust/`, so the former Node index stays available for rollback.
 4. `backend/adapters/mod.rs` defines the common `LanguageAdapter` interface (extensions, identity, capabilities, batch analysis and import resolution). Rust, Python and TypeScript implement it, and the engine dispatches through the registry. `backend/adapters/python_ast.py` and `backend/adapters/typescript_ast.mjs` are syntax helpers. Rust sends only cache misses through JSON stdin. Python batches and TypeScript batches run concurrently.
 
@@ -37,11 +37,13 @@ All API requests, except pairing, need a session or a bearer token. Peekumi uses
 
 ## Boundaries
 
-Repository inspection is read-only. An explicit owner dispatch creates an isolated agent worktree. Source comes from committed Git objects. Uncommitted changes are an exception: `backend/worktree.rs` records them as a private commit on top of `HEAD`, in an object folder in the state folder. Only read-only Git commands read that folder. Peekumi does not follow symlinks. Restricted filenames, binary content, large files and submodules keep their labels.
+Repository inspection is read-only. An explicit owner dispatch creates an isolated agent worktree. Source comes from committed Git objects. Uncommitted changes are an exception: `backend/worktree.rs` records them as a private commit on top of `HEAD`, in an object folder in the state folder (always excluding `.peekumi/`, `.strata/`, and any custom state directory inside the repository). Only read-only Git commands read that folder. Peekumi does not follow symlinks. Restricted filenames, binary content, large files and submodules keep their labels.
 
 Diffs disable external drivers and text conversion. Static dependencies do not prove runtime coupling. Peekumi does not invent architecture scores or health scores.
 
-`backend/relationships.rs` normalizes adapter evidence, resolves candidate declarations through the shared index and compares relationship/rule outcomes. `backend/rules.rs` validates committed `.peekumi.json` files and checks directional constraints. Rule evaluation is separate from the syntax cache, so commits that change only the configuration can change violations.
+`backend/relationships.rs` normalizes adapter evidence, resolves candidate declarations through the shared index and compares relationship/rule outcomes. `backend/rules.rs` validates committed `.peekumi.json` files (`groups`, `rules`, `checks` with optional `layer` and `newTests.paths`, and scoped semantic `reviews`) and checks directional constraints. Rule evaluation is separate from the syntax cache, so commits that change only the configuration can change violations.
+
+`backend/harness.rs`, `backend/verify.rs`, and `backend/crap.rs` also power the standalone headless verification CLI (`peekumi init`, `verify`, `hook`, `rules`, `crap`, `receipt`, `mcp`) with OS-sandboxed checks, diff secret scanning, multi-language CRAP scoring (Python, JS/TS/Svelte, Rust), and MCP tools/prompts without running the HTTP server.
 
 ## Review workflow
 
