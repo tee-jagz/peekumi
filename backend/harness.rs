@@ -1156,12 +1156,36 @@ fn meter_bar(passed: usize, total: usize) -> String {
     format!("[{}{}]", "█".repeat(filled), "░".repeat(WIDTH - filled))
 }
 
+fn short_new_test_label(raw_file: &str, max: usize) -> String {
+    let base = raw_file.rsplit('/').next().unwrap_or(raw_file);
+    if base.chars().count() <= max {
+        return base.to_string();
+    }
+    let no_ext = base.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(base);
+    let trimmed = no_ext
+        .strip_prefix("test_")
+        .or_else(|| no_ext.strip_suffix("_test"))
+        .or_else(|| no_ext.strip_suffix(".test"))
+        .or_else(|| no_ext.strip_suffix(".spec"))
+        .unwrap_or(no_ext);
+    truncate_chars(trimmed, max)
+}
+
 fn short_check_name(check: &Value) -> String {
+    const MAX: usize = 15;
+    if check["kind"].as_str() == Some("new_test")
+        && let Some(file) = check["file"].as_str().filter(|s| !s.is_empty())
+    {
+        return short_new_test_label(file, MAX);
+    }
     let raw = check["name"]
         .as_str()
         .filter(|s| !s.is_empty())
         .or_else(|| check["id"].as_str())
         .unwrap_or("Check");
+    if let Some(rest) = raw.strip_prefix("New test · ") {
+        return short_new_test_label(rest, MAX);
+    }
     let compact = match raw {
         "Prettier formatting" => "Prettier",
         "UI components lint" => "UI lint",
@@ -1170,12 +1194,17 @@ fn short_check_name(check: &Value) -> String {
         "Rust unit tests" => "Rust tests",
         other => other,
     };
-    let chars: Vec<char> = compact.chars().collect();
-    if chars.len() <= 14 {
-        compact.to_string()
-    } else {
-        format!("{}…", chars[..13].iter().collect::<String>())
+    if compact.chars().count() <= MAX {
+        return compact.to_string();
     }
+    // Strip trailing parenthetical like "Python lint (ruff)" before truncating mid-word.
+    if let Some((head, _)) = compact.split_once(" (") {
+        let head = head.trim();
+        if !head.is_empty() && head.chars().count() <= MAX {
+            return head.to_string();
+        }
+    }
+    truncate_chars(compact, MAX)
 }
 
 fn extract_count_after(text: &str, needle: &str) -> Option<u64> {
@@ -1624,7 +1653,7 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 format_duration_short(c["durationMs"].as_u64().unwrap_or(0))
             };
             let (signal, detail) = check_signal(c);
-            lines.push(format!("{mark} {name:<14} {time_col:>5}  {signal}"));
+            lines.push(format!("{mark} {name:<15} {time_col:>5}  {signal}"));
             if let Some(err) = detail {
                 lines.push(format!("  └ {err}"));
             }
@@ -2053,7 +2082,7 @@ pub fn format_rules_report(result: &Value) -> String {
 
 /// MCP tool definitions exposed by `peekumi mcp`.
 pub fn mcp_tools() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": "verify_all",
             "description": "Run Peekumi OS-sandboxed verification checks, diff secret scanning, static dependency rules, and CRAP risk in one call against uncommitted working-tree edits (default) or start..head. Returns a compact mobile-first visual receipt first (quote it verbatim to the user) plus structured JSON. On failure or degraded analysis, diagnose and fix the root cause (never patch symptoms or weaken tests/.peekumi.json) and clearly inform the user in your final reply if the root-cause fix required a broader change.",
@@ -2244,12 +2273,26 @@ pub fn mcp_tools() -> Value {
                 "additionalProperties": false
             }
         }
-    ])
+    ]);
+    if let Some(arr) = tools.as_array_mut() {
+        for tool in arr {
+            if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
+                props.insert(
+                    "repo".to_string(),
+                    json!({
+                        "type": "string",
+                        "description": "Optional path to the target Git repository (overrides the MCP server working directory for global installs)."
+                    }),
+                );
+            }
+        }
+    }
+    tools
 }
 
 /// MCP prompt definitions exposed by `peekumi mcp` (`prompts/list` & `prompts/get`).
 pub fn mcp_prompts() -> Value {
-    json!([
+    let mut prompts = json!([
         {
             "name": "audit-architecture",
             "description": "Agent-driven architectural rule discovery with optional user input. Uses Peekumi's 8 engineering principles (layering, acyclic core, dependency inversion, open-closed adapter contracts, encapsulation, test isolation) to propose high-value anti-rot rules.",
@@ -2288,10 +2331,45 @@ pub fn mcp_prompts() -> Value {
                 }
             ]
         }
-    ])
+    ]);
+    if let Some(arr) = prompts.as_array_mut() {
+        for p in arr {
+            if let Some(args) = p["arguments"].as_array_mut() {
+                args.push(json!({
+                    "name": "repo",
+                    "description": "Optional path to the target Git repository (overrides the MCP server working directory).",
+                    "required": false
+                }));
+            }
+        }
+    }
+    prompts
 }
 
 impl Harness {
+    /// Returns a harness bound to `args["repo"]` when specified (for global MCP installs),
+    /// otherwise clones `self`.
+    fn for_args(&self, args: &Value) -> Result<Self> {
+        let Some(repo_arg) = args["repo"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(self.clone());
+        };
+        let repo = Path::new(repo_arg)
+            .canonicalize()
+            .with_context(|| format!("Cannot open repository directory \"{repo_arg}\""))?;
+        let state = repo.join(".peekumi");
+        std::fs::create_dir_all(&state)?;
+        Ok(Self {
+            repo,
+            state,
+            parser_root: self.parser_root.clone(),
+            python: self.python.clone(),
+            node: self.node.clone(),
+        })
+    }
     /// Renders one live MCP prompt (`audit-architecture`, `setup-verification`, or `add-check-layer`)
     /// hydrated with read-only context from the current repository.
     pub fn get_mcp_prompt(&self, name: &str, args: &Value) -> Result<Value> {
@@ -2427,28 +2505,30 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
             } else {
                 &empty
             };
-            harness.get_mcp_prompt(name, args)
+            harness
+                .for_args(args)
+                .and_then(|target| target.get_mcp_prompt(name, args))
         }
         "tools/call" => {
             let name = request["params"]["name"].as_str().unwrap_or("");
             let args = &request["params"]["arguments"];
             let empty = json!({});
             let args = if args.is_object() { args } else { &empty };
-            let outcome = match name {
-                "verify_all" => harness.hook_gate(args),
-                "verify_changes" => harness.verify_changes(args),
-                "check_rules" => harness.check_rules(args),
-                "propose_rule" => harness.propose_rule(args),
-                "propose_check" => harness.propose_check(args),
-                "propose_review" => harness.propose_review(args),
-                "record_review" => harness.record_review(args),
-                "list_proposals" => harness.list_proposals(),
-                "crap_scores" => harness.crap_scores(args),
-                "graph_lookup" => harness.graph_lookup(args),
-                "scan_repo" => harness.scan_repo(args),
-                "verification_history" => harness.verification_history(args),
+            let outcome = harness.for_args(args).and_then(|target| match name {
+                "verify_all" => target.hook_gate(args),
+                "verify_changes" => target.verify_changes(args),
+                "check_rules" => target.check_rules(args),
+                "propose_rule" => target.propose_rule(args),
+                "propose_check" => target.propose_check(args),
+                "propose_review" => target.propose_review(args),
+                "record_review" => target.record_review(args),
+                "list_proposals" => target.list_proposals(),
+                "crap_scores" => target.crap_scores(args),
+                "graph_lookup" => target.graph_lookup(args),
+                "scan_repo" => target.scan_repo(args),
+                "verification_history" => target.verification_history(args),
                 _ => Err(anyhow::anyhow!("Unknown tool \"{name}\"")),
-            };
+            });
             Ok(match outcome {
                 Ok(value) => {
                     let json_text =
@@ -3293,6 +3373,32 @@ mod tests {
         assert_eq!(
             crate::process::resolve_executable("/nonexistent/python"),
             "/nonexistent/python"
+        );
+
+        // New-test labels show the actual test filename instead of identical "New test · te…"
+        assert_eq!(
+            short_check_name(&json!({
+                "kind": "new_test",
+                "file": "tests/test_auth.py",
+                "name": "New test · tests/test_auth.py"
+            })),
+            "test_auth.py"
+        );
+        assert_eq!(
+            short_check_name(&json!({
+                "kind": "new_test",
+                "file": "tests/test_transaction_sync.py",
+                "name": "New test · tests/test_transaction_sync.py"
+            })),
+            "transaction_sy…"
+        );
+        assert_eq!(
+            short_check_name(&json!({"name": "Python lint (ruff)"})),
+            "Python lint"
+        );
+        assert_eq!(
+            short_check_name(&json!({"name": "JS syntax check"})),
+            "JS syntax check"
         );
     }
 }

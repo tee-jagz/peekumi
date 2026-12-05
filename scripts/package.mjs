@@ -18,7 +18,11 @@ try {
     [join(root, "scripts/manage.mjs"), "install", destination],
     {
       stdio: "inherit",
-      env: { ...process.env, PEEKUMI_HOME: join(temporary, "state") },
+      env: {
+        ...process.env,
+        PEEKUMI_HOME: join(temporary, "state"),
+        PEEKUMI_SKIP_AGENT_SETUP: "1",
+      },
     },
   );
   const out = resolve(process.argv[2] || join(root, "dist"));

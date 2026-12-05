@@ -889,13 +889,15 @@ async function main() {
   );
 }
 
-/** Symlinks `~/.local/bin/peekumi` (when `binPath` is given) and installs `skills/peekumi/SKILL.md`
- * into `~/.agents/skills/peekumi` and `~/.claude/skills/peekumi` so Antigravity, Claude Code, and
- * Codex discover Peekumi automatically across all repositories. */
+/** Symlinks `~/.local/bin/peekumi` (when `binPath` is given), installs `skills/peekumi/SKILL.md`
+ * into `~/.agents/skills/peekumi` and `~/.claude/skills/peekumi`, and — when Antigravity is
+ * installed (`~/.gemini/config` exists) — merges `"peekumi"` into `~/.gemini/config/mcp_config.json`. */
 async function installAgentIntegration(binPath, skillsDir) {
+  if (process.env.PEEKUMI_SKIP_AGENT_SETUP === "1") return;
   const { lstat, symlink, unlink } = await import("node:fs/promises");
   const home = homedir();
   const done = [];
+  let cliTarget = binPath && (await exists(binPath)) ? binPath : "peekumi";
   if (binPath && (await exists(binPath))) {
     const binDir = join(home, ".local/bin");
     const linkPath = join(binDir, "peekumi");
@@ -909,6 +911,7 @@ async function installAgentIntegration(binPath, skillsDir) {
     if (canLink) {
       await symlink(binPath, linkPath);
       done.push(linkPath);
+      cliTarget = linkPath;
     }
   }
   const skillSrc = join(skillsDir, "peekumi/SKILL.md");
@@ -921,6 +924,34 @@ async function installAgentIntegration(binPath, skillsDir) {
       await copyFile(skillSrc, target);
       done.push(target);
     }
+  }
+  // Register global MCP server for Antigravity ONLY when `~/.gemini/config` already exists.
+  const geminiConfigDir = join(home, ".gemini/config");
+  if (await exists(geminiConfigDir)) {
+    const mcpPath = join(geminiConfigDir, "mcp_config.json");
+    let doc = {};
+    try {
+      const raw = (await readFile(mcpPath, "utf8")).trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          doc = parsed;
+        }
+      }
+    } catch {}
+    if (
+      !doc.mcpServers ||
+      typeof doc.mcpServers !== "object" ||
+      Array.isArray(doc.mcpServers)
+    ) {
+      doc.mcpServers = {};
+    }
+    doc.mcpServers.peekumi = {
+      command: cliTarget,
+      args: ["mcp", "."],
+    };
+    await writeFile(mcpPath, JSON.stringify(doc, null, 2) + "\n");
+    done.push(mcpPath);
   }
   if (done.length)
     console.log("Agent discovery installed:\n  " + done.join("\n  "));
