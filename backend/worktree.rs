@@ -112,12 +112,39 @@ pub fn snapshot(repo: &Path, state: &Path) -> Result<Option<(String, Vec<String>
         ],
         vec![],
     )?;
+    // Never snapshot Peekumi's own state directory (`.peekumi/`, `.strata/`, or a custom
+    // `--state-dir` located inside `repo`), even if the repository has not added it to `.gitignore`.
+    let state_rel: Option<String> = repo
+        .canonicalize()
+        .ok()
+        .and_then(|r| {
+            state
+                .canonicalize()
+                .ok()
+                .and_then(|s| s.strip_prefix(&r).ok().map(PathBuf::from))
+        })
+        .map(|p| {
+            p.to_string_lossy()
+                .replace('\\', "/")
+                .trim_matches('/')
+                .to_string()
+        })
+        .filter(|s| !s.is_empty());
+    let is_peekumi_state = |path: &str| -> bool {
+        path == ".peekumi"
+            || path.starts_with(".peekumi/")
+            || path == ".strata"
+            || path.starts_with(".strata/")
+            || state_rel
+                .as_deref()
+                .is_some_and(|rel| path == rel || path.starts_with(&format!("{rel}/")))
+    };
     let paths: Vec<String> = status
         .split(|b| *b == 0)
         .filter(|entry| entry.len() > 3)
         .map(|entry| String::from_utf8_lossy(&entry[3..]).into_owned())
         // A folder entry is a repository inside this one; it is not part of the commit.
-        .filter(|path| !path.ends_with('/'))
+        .filter(|path| !path.ends_with('/') && !is_peekumi_state(path))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -243,4 +270,42 @@ pub fn snapshot(repo: &Path, state: &Path) -> Result<Option<(String, Vec<String>
     })();
     let _ = std::fs::remove_file(&index);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_excludes_peekumi_state_even_without_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git_env = [
+            (OsString::from("GIT_AUTHOR_NAME"), OsString::from("Test")),
+            (
+                OsString::from("GIT_AUTHOR_EMAIL"),
+                OsString::from("t@example.com"),
+            ),
+            (OsString::from("GIT_COMMITTER_NAME"), OsString::from("Test")),
+            (
+                OsString::from("GIT_COMMITTER_EMAIL"),
+                OsString::from("t@example.com"),
+            ),
+        ];
+        git(repo, &git_env, &["init", "-q", "-b", "main"], vec![]).unwrap();
+        std::fs::write(repo.join("app.py"), "x = 1\n").unwrap();
+        git(repo, &git_env, &["add", "."], vec![]).unwrap();
+        git(repo, &git_env, &["commit", "-qm", "init"], vec![]).unwrap();
+
+        // Create untracked .peekumi state inside the repo with no .gitignore
+        let state = repo.join(".peekumi");
+        std::fs::create_dir_all(state.join("verify/runs")).unwrap();
+        std::fs::write(state.join("verify/runs/v1.json"), "{}\n").unwrap();
+        assert!(snapshot(repo, &state).unwrap().is_none());
+
+        // Real edit shows ONLY app.py, never .peekumi/
+        std::fs::write(repo.join("app.py"), "x = 2\n").unwrap();
+        let (_, paths) = snapshot(repo, &state).unwrap().unwrap();
+        assert_eq!(paths, vec!["app.py"]);
+    }
 }
