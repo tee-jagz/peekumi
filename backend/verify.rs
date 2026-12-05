@@ -261,6 +261,62 @@ fn load_config_at(repo: &Path, commit: &str) -> Result<Option<(String, Option<Ch
     Ok(None)
 }
 
+/// Loads scoped semantic `reviews` layers from one exact committed revision (never dirty working tree).
+fn load_reviews_at(repo: &Path, commit: &str) -> Result<Vec<crate::rules::ReviewSpec>> {
+    for name in crate::rules::CONFIG_FILES {
+        if let Ok(source) = git(repo, &["show", &format!("{commit}:{name}")]) {
+            ensure!(source.len() <= 65536, "Configuration exceeds 64 KiB");
+            let val: Value = serde_json::from_str(&source)
+                .with_context(|| format!("{name} at {} is not valid JSON", &commit[..7]))?;
+            if let Some(reviews) = val.get("reviews").filter(|v| !v.is_null()) {
+                return crate::rules::parse_reviews(reviews);
+            }
+            return Ok(vec![]);
+        }
+    }
+    Ok(vec![])
+}
+
+/// Matches configured semantic `reviews` against `changed_paths`, returning `"pending"` or `"skipped"` entries.
+fn build_review_records(
+    specs: &[crate::rules::ReviewSpec],
+    changed_paths: &[String],
+) -> Vec<Value> {
+    specs
+        .iter()
+        .map(|spec| {
+            let matched_paths: Vec<String> = if spec.paths.is_empty() {
+                changed_paths.to_vec()
+            } else {
+                changed_paths
+                    .iter()
+                    .filter(|p| spec.paths.iter().any(|g| crate::rules::matches(g, p)))
+                    .cloned()
+                    .collect()
+            };
+            let status = if matched_paths.is_empty() {
+                "skipped"
+            } else {
+                "pending"
+            };
+            json!({
+                "id": spec.id,
+                "name": spec.name,
+                "mode": spec.mode,
+                "prompt": spec.prompt,
+                "paths": spec.paths,
+                "matchedPaths": matched_paths,
+                "status": status,
+                "verdict": Value::Null,
+                "summary": Value::Null,
+                "findings": [],
+                "reviewer": Value::Null,
+                "reviewedAt": Value::Null,
+            })
+        })
+        .collect()
+}
+
 /// Materializes `head` into `dest` using `git archive`, producing a clean copy with no `.git`.
 fn archive_commit_env(
     repo: &Path,
@@ -985,6 +1041,56 @@ pub fn attach_extras(
         record["crap"] = c.clone();
     }
     save_record(state, id, &record)?;
+    Ok(record)
+}
+
+/// Records an independent semantic agent review verdict (`pass`, `warn`, or `fail`) onto a
+/// persisted verification receipt without altering deterministic check statuses.
+pub fn record_review(
+    state: &Path,
+    run_id: &str,
+    review_id: &str,
+    verdict: &str,
+    summary: &str,
+    findings: Vec<Value>,
+    reviewer: &str,
+) -> Result<Value> {
+    ensure!(
+        matches!(verdict, "pass" | "warn" | "fail"),
+        "Review verdict must be pass, warn, or fail"
+    );
+    let mut record = read_run(state, run_id)?;
+    let reviews = record["reviews"]
+        .as_array_mut()
+        .context("This receipt has no configured agent review layers")?;
+    let entry = reviews
+        .iter_mut()
+        .find(|r| r["id"].as_str() == Some(review_id))
+        .with_context(|| format!("Review layer \"{review_id}\" not found on receipt {run_id}"))?;
+    let clean_findings: Vec<Value> = findings
+        .into_iter()
+        .take(25)
+        .filter_map(|f| {
+            let path = f["path"].as_str()?.trim().to_string();
+            let msg = f["message"].as_str()?.trim().to_string();
+            if path.is_empty() || msg.is_empty() {
+                return None;
+            }
+            let line = f["line"].as_u64();
+            Some(json!({ "path": path, "line": line, "message": msg }))
+        })
+        .collect();
+    entry["status"] = json!("reviewed");
+    entry["verdict"] = json!(verdict);
+    entry["summary"] = json!(summary.trim());
+    entry["findings"] = json!(clean_findings);
+    entry["reviewer"] = json!(if reviewer.trim().is_empty() {
+        "agent-reviewer"
+    } else {
+        reviewer.trim()
+    });
+    entry["reviewedAt"] = json!(crate::workflow::now());
+    save_record(state, run_id, &record)?;
     Ok(record)
 }
 
@@ -1883,6 +1989,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             check_records.push(json!({
                 "id": check.id,
                 "name": check.name,
+                "layer": check.layer,
                 "kind": "check",
                 "command": check.command,
                 "expected": check.expect,
@@ -1911,6 +2018,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             check_records.push(json!({
                 "id": check.id,
                 "name": check.name,
+                "layer": check.layer,
                 "kind": "check",
                 "command": check.command,
                 "expected": check.expect,
@@ -1946,6 +2054,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             check_records.push(json!({
                 "id": check.id,
                 "name": check.name,
+                "layer": check.layer,
                 "kind": "check",
                 "command": check.command,
                 "expected": check.expect,
@@ -1979,6 +2088,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         check_records.push(json!({
             "id": check.id,
             "name": check.name,
+            "layer": check.layer,
             "kind": "check",
             "command": check.command,
             "expected": check.expect,
@@ -2115,6 +2225,9 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         )
     };
 
+    let review_specs = load_reviews_at(&repo, &config_commit).unwrap_or_default();
+    let review_records = build_review_records(&review_specs, &diff.all_paths);
+
     let record = json!({
         "id": id,
         "repo": repo,
@@ -2134,6 +2247,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             "count": diff.secrets.len(),
             "findings": diff.secrets,
         },
+        "reviews": review_records,
         "tamper": {
             "tests": tamper_tests,
             "ci": tamper_ci,

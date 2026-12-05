@@ -307,6 +307,9 @@ impl Harness {
             "name": if name.is_empty() { id } else { name },
             "command": args["command"],
         });
+        if let Some(layer) = args["layer"].as_str().filter(|s| !s.is_empty()) {
+            item["layer"] = json!(layer);
+        }
         if !args["paths"].is_null() {
             item["paths"] = args["paths"].clone();
         }
@@ -381,6 +384,117 @@ impl Harness {
                 spec.command.join(" "),
             ),
         }))
+    }
+
+    /// Validates a proposed scoped semantic agent review layer against Peekumi's strict `reviews`
+    /// schema and persists it as a pending owner proposal without editing `.peekumi.json`.
+    pub fn propose_review(&self, args: &Value) -> Result<Value> {
+        let id = args["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("Review proposal needs a non-empty id")?;
+        let name = args["name"].as_str().unwrap_or(id).trim();
+        let mut item = json!({
+            "id": id,
+            "name": if name.is_empty() { id } else { name },
+            "prompt": args["prompt"],
+        });
+        if !args["paths"].is_null() {
+            item["paths"] = args["paths"].clone();
+        }
+        if let Some(mode) = args["mode"].as_str().filter(|s| !s.is_empty()) {
+            item["mode"] = json!(mode);
+        }
+        let parsed = rules::parse_reviews(&json!([item.clone()]))?;
+        let spec = &parsed[0];
+
+        let committed_head = self.resolve_revs(None, Some("HEAD"), false)?.head;
+        if let Ok(raw) = crate::process::run(
+            "git",
+            &[
+                "--no-optional-locks",
+                "-C",
+                self.repo.to_str().context("Non-UTF-8 repository path")?,
+                "show",
+                &format!("{committed_head}:.peekumi.json"),
+            ],
+            None,
+            vec![],
+        ) && let Ok(cfg) = serde_json::from_slice::<Value>(&raw)
+            && let Some(existing) = cfg["reviews"].as_array()
+            && existing.iter().any(|r| r["id"].as_str() == Some(&spec.id))
+        {
+            bail!(
+                "A review layer with the ID \"{}\" already exists in .peekumi.json",
+                spec.id
+            );
+        }
+
+        let reason = args["reason"].as_str().unwrap_or("").trim().to_string();
+        let saved = self.save_proposal(
+            "review",
+            json!({
+                "id": spec.id,
+                "name": spec.name,
+                "reason": reason,
+                "review": item,
+            }),
+        )?;
+        Ok(json!({
+            "status": "proposed",
+            "applied": false,
+            "ownerConfirmationRequired": true,
+            "proposalId": saved["proposalId"],
+            "reviewId": spec.id,
+            "snippet": item,
+            "report": format!(
+                "Proposed scoped agent review layer \"{}\" ({}) — not applied; owner must add it to .peekumi.json.",
+                spec.id,
+                spec.mode,
+            ),
+        }))
+    }
+
+    /// Records an independent read-only agent review verdict onto a persisted verification receipt
+    /// and returns the updated receipt (including refreshed visual `report`).
+    pub fn record_review(&self, args: &Value) -> Result<Value> {
+        let receipt_id = args["receipt_id"]
+            .as_str()
+            .or_else(|| args["receiptId"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                verify::list_runs_filtered(&self.state, None, None, None)
+                    .ok()?
+                    .into_iter()
+                    .next()
+                    .and_then(|r| r["id"].as_str().map(String::from))
+            })
+            .context("No verification receipt found to attach review verdict")?;
+        let review_id = args["review_id"]
+            .as_str()
+            .or_else(|| args["reviewId"].as_str())
+            .filter(|s| !s.is_empty())
+            .context("record_review requires a non-empty review_id")?;
+        let verdict = args["verdict"]
+            .as_str()
+            .context("record_review requires verdict: pass, warn, or fail")?;
+        let summary = args["summary"].as_str().unwrap_or("");
+        let findings = args["findings"].as_array().cloned().unwrap_or_default();
+        let reviewer = args["reviewer"].as_str().unwrap_or("agent-reviewer");
+        let mut updated = verify::record_review(
+            &self.state,
+            &receipt_id,
+            review_id,
+            verdict,
+            summary,
+            findings,
+            reviewer,
+        )?;
+        let rules = updated.get("rules").filter(|v| v.is_object()).cloned();
+        updated["report"] = json!(format_receipt(&updated, rules.as_ref()));
+        Ok(updated)
     }
 
     /// Lists pending rule and check proposals saved under `state/proposals/`.
@@ -1127,11 +1241,22 @@ fn first_error_snippet(output: &str) -> Option<String> {
     }
 }
 
+fn extract_peekumi_signal(output: &str) -> Option<String> {
+    output
+        .lines()
+        .rev()
+        .filter_map(|l| l.trim().strip_prefix("PEEKUMI_SIGNAL:"))
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(String::from)
+}
+
 fn check_signal(check: &Value) -> (String, Option<String>) {
     let obs = check["observed"].as_str().unwrap_or("unknown");
     let matched = check["matched"] == true;
     let out = check["output"].as_str().unwrap_or("");
     let id = check["id"].as_str().unwrap_or("");
+    let custom_sig = extract_peekumi_signal(out);
 
     if obs == "skipped" {
         return ("0 matched".into(), None);
@@ -1146,13 +1271,31 @@ fn check_signal(check: &Value) -> (String, Option<String>) {
         return ("fail->pass".into(), None);
     }
     if obs == "timed_out" {
-        return ("timeout".into(), first_error_snippet(out));
+        return (
+            "timeout".into(),
+            custom_sig
+                .map(|s| truncate_chars(&s, 32))
+                .or_else(|| first_error_snippet(out)),
+        );
     }
     if obs == "blocked" {
-        return ("blocked".into(), first_error_snippet(out));
+        return (
+            "blocked".into(),
+            custom_sig
+                .map(|s| truncate_chars(&s, 32))
+                .or_else(|| first_error_snippet(out)),
+        );
     }
     if !matched {
-        return ("failed".into(), first_error_snippet(out));
+        return (
+            "failed".into(),
+            custom_sig
+                .map(|s| truncate_chars(&s, 32))
+                .or_else(|| first_error_snippet(out)),
+        );
+    }
+    if let Some(sig) = custom_sig {
+        return (truncate_chars(&sig, 14), None);
     }
 
     // Concise positive outcome hints derived directly from check output.
@@ -1367,13 +1510,32 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         .as_u64()
         .unwrap_or(secret_findings.len() as u64);
 
-    let overall_failed = v_state == "failed" || added_breaks > 0 || secret_count > 0;
+    let reviews = record["reviews"].as_array().cloned().unwrap_or_default();
+    let blocking_review_failed = reviews
+        .iter()
+        .any(|r| r["mode"] == "blocking" && r["verdict"].as_str() == Some("fail"));
+    let blocking_review_pending = reviews
+        .iter()
+        .filter(|r| r["mode"] == "blocking" && r["status"].as_str() == Some("pending"))
+        .count();
+    let advisory_review_pending = reviews
+        .iter()
+        .filter(|r| r["mode"] != "blocking" && r["status"].as_str() == Some("pending"))
+        .count();
+    let any_review_ran = reviews
+        .iter()
+        .any(|r| r["status"].as_str() == Some("reviewed"));
+
+    let overall_failed =
+        v_state == "failed" || added_breaks > 0 || secret_count > 0 || blocking_review_failed;
     let header_badge = if overall_failed {
         "✗ FAIL"
     } else if v_state == "blocked" {
         "! BLOCKED"
     } else if rules_degraded {
         "! DEGRADED"
+    } else if blocking_review_pending > 0 {
+        "! REVIEW"
     } else if v_state == "skipped" {
         "~ SKIPPED"
     } else if v_state == "inconclusive" {
@@ -1568,6 +1730,65 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         }
     }
 
+    // AGENT REVIEWS — scoped semantic review layers, visually separate from deterministic checks.
+    if !reviews.is_empty() {
+        lines.push(String::new());
+        lines.push("AGENT REVIEWS".to_string());
+        for rev in &reviews {
+            let name = truncate_chars(
+                rev["name"]
+                    .as_str()
+                    .or_else(|| rev["id"].as_str())
+                    .unwrap_or("review"),
+                14,
+            );
+            let status = rev["status"].as_str().unwrap_or("pending");
+            let verdict = rev["verdict"].as_str().unwrap_or("");
+            let matched = rev["matchedPaths"].as_array().map_or(0, Vec::len);
+            let findings = rev["findings"].as_array().cloned().unwrap_or_default();
+            let (mark, state_col, detail_col) = match (status, verdict) {
+                ("skipped", _) => ("~", "skip", "0 matched".to_string()),
+                ("pending", _) => (
+                    if rev["mode"] == "blocking" { "!" } else { "~" },
+                    "pend",
+                    format!("{matched} file{}", if matched == 1 { "" } else { "s" }),
+                ),
+                ("reviewed", "pass") => ("✓", "pass", "0 issues".to_string()),
+                ("reviewed", "warn") => (
+                    "~",
+                    "warn",
+                    format!(
+                        "{} issue{}",
+                        findings.len(),
+                        if findings.len() == 1 { "" } else { "s" }
+                    ),
+                ),
+                ("reviewed", "fail") => (
+                    "✗",
+                    "fail",
+                    format!(
+                        "{} issue{}",
+                        findings.len(),
+                        if findings.len() == 1 { "" } else { "s" }
+                    ),
+                ),
+                _ => ("?", "unk", "unreviewed".to_string()),
+            };
+            lines.push(format!("{mark} {name:<14} {state_col:>5}  {detail_col}"));
+            if matches!(verdict, "warn" | "fail") {
+                for f in findings.iter().take(3) {
+                    let p = f["path"].as_str().unwrap_or("");
+                    let msg = f["message"].as_str().unwrap_or("");
+                    let loc = match f["line"].as_u64() {
+                        Some(ln) if ln > 0 => format!("{p}:{ln} {msg}"),
+                        _ => format!("{p} {msg}"),
+                    };
+                    lines.push(format!("  └ {}", truncate_chars(&loc, 32)));
+                }
+            }
+        }
+    }
+
     // BLIND SPOTS — always shown so unverified areas stay explicit.
     let mut spots = Vec::new();
     if let Some(r) = effective_rules {
@@ -1678,6 +1899,30 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
             inline.len(),
             if inline.len() == 1 { "" } else { "s" }
         ));
+    }
+
+    if blocking_review_pending > 0 {
+        spots.push(format!(
+            "! {blocking_review_pending} blocking review{} pending",
+            if blocking_review_pending == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ));
+    }
+    if advisory_review_pending > 0 {
+        spots.push(format!(
+            "~ {advisory_review_pending} agent review{} pending",
+            if advisory_review_pending == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ));
+    }
+    if any_review_ran {
+        spots.push("~ agent reviews are probabilistic".to_string());
     }
 
     lines.push(String::new());
@@ -1795,6 +2040,7 @@ pub fn format_rules_report(result: &Value) -> String {
     if !warnings.is_empty() {
         spots.push(format_warning_spot(&warnings));
     }
+
     lines.push(String::new());
     lines.push("BLIND SPOTS".to_string());
     if spots.is_empty() {
@@ -1869,12 +2115,13 @@ pub fn mcp_tools() -> Value {
         },
         {
             "name": "propose_check",
-            "description": "Validate a proposed sandboxed verification check against Peekumi's strict check schema (rejects unsafe env vars, path traversal, or duplicate IDs) without editing .peekumi.json. Saves a pending proposal for explicit owner confirmation.",
+            "description": "Validate a proposed sandboxed verification check against Peekumi's strict check schema (rejects unsafe env vars, path traversal, or duplicate IDs) without editing .peekumi.json. Supports optional `layer` tag (tests, lint, typecheck, security, architecture, custom) and `PEEKUMI_SIGNAL:` stdout summaries. Saves a pending proposal for explicit owner confirmation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
                     "name": {"type": "string"},
+                    "layer": {"type": "string", "description": "Optional check layer slug (e.g. tests, lint, typecheck, security, architecture, custom)."},
                     "command": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                     "paths": {"type": "array", "items": {"type": "string"}},
                     "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 1800},
@@ -1890,8 +2137,53 @@ pub fn mcp_tools() -> Value {
             }
         },
         {
+            "name": "propose_review",
+            "description": "Validate a proposed scoped semantic agent review layer (`reviews` in .peekumi.json) without editing .peekumi.json. Use for semantic checks that static tools cannot prove (auth/tenant gaps, zero-downtime migrations, race conditions, UX invariants), scoped by `paths` and labeled separately from deterministic checks. Saves a pending proposal for explicit owner confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "prompt": {"type": "string", "description": "What an independent read-only reviewer should check on matching changed files."},
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional path globs that trigger this review layer."},
+                    "mode": {"type": "string", "enum": ["advisory", "blocking"], "description": "advisory (default) or blocking."},
+                    "reason": {"type": "string"}
+                },
+                "required": ["id", "prompt"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "record_review",
+            "description": "Attach an independent read-only agent review verdict (pass, warn, or fail) with exact file:line citations onto a persisted verification receipt. Always run semantic reviews in a fresh read-only reviewer context separate from the author.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "receipt_id": {"type": "string", "description": "Receipt ID (defaults to latest receipt if omitted)."},
+                    "review_id": {"type": "string", "description": "ID of the configured review layer."},
+                    "verdict": {"type": "string", "enum": ["pass", "warn", "fail"]},
+                    "summary": {"type": "string"},
+                    "reviewer": {"type": "string", "description": "Label of the independent reviewer/model."},
+                    "findings": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "line": {"type": "integer", "minimum": 1},
+                                "message": {"type": "string"}
+                            },
+                            "required": ["path", "message"]
+                        }
+                    }
+                },
+                "required": ["review_id", "verdict"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "list_proposals",
-            "description": "List pending rule and check proposals awaiting owner confirmation.",
+            "description": "List pending rule, check, and review-layer proposals awaiting owner confirmation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1955,6 +2247,161 @@ pub fn mcp_tools() -> Value {
     ])
 }
 
+/// MCP prompt definitions exposed by `peekumi mcp` (`prompts/list` & `prompts/get`).
+pub fn mcp_prompts() -> Value {
+    json!([
+        {
+            "name": "audit-architecture",
+            "description": "Agent-driven architectural rule discovery with optional user input. Uses Peekumi's 8 engineering principles (layering, acyclic core, dependency inversion, open-closed adapter contracts, encapsulation, test isolation) to propose high-value anti-rot rules.",
+            "arguments": [
+                {
+                    "name": "focus",
+                    "description": "Optional user boundaries or architectural areas to emphasize (e.g. 'adapters must never be called directly').",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "setup-verification",
+            "description": "Agent-driven onboarding for a repository: inspects manifests, CI workflows, linters, formatters, typecheckers, tests, LCOV coverage (CRAP), newTests fail-to-pass, and architecture rules so the user does not configure .peekumi.json by hand.",
+            "arguments": [
+                {
+                    "name": "goal",
+                    "description": "Optional user preferences or extra guardrails to include on init.",
+                    "required": false
+                }
+            ]
+        },
+        {
+            "name": "add-check-layer",
+            "description": "Design and plug in a custom verification layer — either a deterministic sandboxed tool/script (with layer tag and PEEKUMI_SIGNAL: output) or a scoped semantic agent review layer (reviews[]).",
+            "arguments": [
+                {
+                    "name": "goal",
+                    "description": "What the new check layer should catch (e.g. 'plug in semgrep', 'block raw SQL outside db/', or 'review API endpoints for auth').",
+                    "required": true
+                },
+                {
+                    "name": "kind",
+                    "description": "Optional: 'deterministic' (sandboxed tool/script) or 'review' (scoped semantic agent review).",
+                    "required": false
+                }
+            ]
+        }
+    ])
+}
+
+impl Harness {
+    /// Renders one live MCP prompt (`audit-architecture`, `setup-verification`, or `add-check-layer`)
+    /// hydrated with read-only context from the current repository.
+    pub fn get_mcp_prompt(&self, name: &str, args: &Value) -> Result<Value> {
+        let principles_text = crate::audit::PRINCIPLES
+            .iter()
+            .map(|(k, v)| format!("- **{k}**: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let existing_cfg = std::fs::read_to_string(self.repo.join(".peekumi.json"))
+            .unwrap_or_else(|_| "(no .peekumi.json yet)".to_string());
+
+        match name {
+            "audit-architecture" => {
+                let focus = args["focus"].as_str().unwrap_or("").trim();
+                let cycles = self
+                    .graph_lookup(&json!({ "action": "cycles" }))
+                    .ok()
+                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                    .unwrap_or_else(|| "{}".to_string());
+                let focus_block = if focus.is_empty() {
+                    "First ask the user (briefly, 1-2 questions) if there are specific boundaries, adapters, or invariants they want protected — or proceed right away if they asked you to propose a full set.".to_string()
+                } else {
+                    format!("User focus to prioritize: {focus}")
+                };
+                let text = format!(
+                    "You are auditing this repository's architecture to propose Peekumi dependency rules that prevent codebase rot.\n\n\
+                     {focus_block}\n\n\
+                     ## Engineering principles\n\
+                     {principles_text}\n\n\
+                     ## How to run the audit\n\
+                     1. Use `graph_lookup` (`overview`, `relationships`, `cycles`) and read READMEs/entry points to understand the real design intent — NEVER blindly mirror existing imports, because existing code may already contain mistakes (e.g. callers reaching directly into concrete adapters instead of the adapter contract).\n\
+                     2. Keep rules high-signal and anti-pedantic: propose only rules that stop realistic, costly mistakes (layer violations, circular core deps, bypassing adapter interfaces, product importing tests/scripts, cross-feature coupling). Skip trivial rules.\n\
+                     3. Use Peekumi's three rule forms (`from`+`to`, `from`+`only`, `layers`) with `kinds` from `imports`, `calls`, `implements`, `inherits`.\n\
+                     4. Call `propose_rule` for EACH candidate rule so Peekumi trials it against the real static graph, counts current breaks/unresolved links, and rejects duplicates or already-covered rules.\n\
+                     5. Present the surviving proposals in plain English (principle, what mistake it stops, any current breaks + root-cause fix cost) and ask the owner which ones to commit to `.peekumi.json`.\n\n\
+                     ## Current .peekumi.json\n\
+                     ```json\n{existing_cfg}\n```\n\n\
+                     ## Current dependency cycles\n\
+                     ```json\n{cycles}\n```"
+                );
+                Ok(json!({
+                    "description": "Agent-driven architectural rule audit grounded in Peekumi's 8 principles.",
+                    "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+                }))
+            }
+            "setup-verification" => {
+                let goal = args["goal"].as_str().unwrap_or("").trim();
+                let scan = self
+                    .scan_repo(&json!({}))
+                    .ok()
+                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                    .unwrap_or_else(|| "{}".to_string());
+                let goal_line = if goal.is_empty() {
+                    String::new()
+                } else {
+                    format!("User preferences: {goal}\n\n")
+                };
+                let text = format!(
+                    "You are proactively setting up complete Peekumi verification for this repository so the user does not have to configure checks by hand.\n\n\
+                     {goal_line}\
+                     ## Step-by-step setup\n\
+                     1. Review the repository scan below, plus manifests and CI workflows (`.github/workflows/*`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`).\n\
+                     2. Design a complete, offline-sandbox-safe `.peekumi.json`:\n\
+                        - `checks.prepare`: cache offline dependencies (`node_modules`, `cargo vendor`, Python venv) keyed by lockfiles (`cacheKey`).\n\
+                        - `checks.items`: cover formatting, linting, typechecking, unit tests, and security/static tools already used in the repo. Tag each item with `layer` (`lint`, `typecheck`, `tests`, `security`, `architecture`, `custom`).\n\
+                        - Enable LCOV `coverage` on test checks where supported (Python `pytest --cov`, Node `--experimental-test-coverage --test-reporter=lcov`, Vitest/Jest lcov, Rust llvm-cov) so CRAP risk works automatically.\n\
+                        - Configure `checks.newTests` (`{{files}}`, optional `paths` for pure unit tests) for fail-to-pass proof.\n\
+                        - Exclude checks requiring live external DBs/Docker/network and explain why clearly.\n\
+                     3. Run the 8-principle architecture rule audit (invite user input on key boundaries, trial candidates with `propose_rule`) so `.peekumi.json` starts with meaningful anti-rot rules, not an empty `rules: []`.\n\
+                     4. Optionally ask if any sensitive paths (e.g. `api/**`, `migrations/**`, `auth/**`) should get a scoped semantic `reviews` layer (`propose_review`).\n\
+                     5. Present the proposed `.peekumi.json` in plain English for explicit owner confirmation & commit, then run `peekumi verify --prepare` (if `prepare` exists) and `verify_all`.\n\n\
+                     ## Repository scan\n\
+                     ```json\n{scan}\n```"
+                );
+                Ok(json!({
+                    "description": "Proactive agent-driven verification and architecture setup.",
+                    "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+                }))
+            }
+            "add-check-layer" => {
+                let goal = args["goal"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .context("add-check-layer requires a non-empty `goal` argument")?;
+                let kind = args["kind"].as_str().unwrap_or("auto");
+                let text = format!(
+                    "The user wants to add a custom Peekumi check layer for: **{goal}** (requested kind: `{kind}`).\n\n\
+                     ## Choose the right layer honestly\n\
+                     - **Deterministic check (`checks.items`)** — use whenever a CLI tool (`semgrep`, `knip`, `gitleaks`, `sqlfluff`, `cargo-audit`, `ruff`, `eslint`) or a small zero-dep AST/regex script (like `scripts/checks/<name>.mjs` or `.py`) can check it reproducibly inside Peekumi's offline OS sandbox.\n\
+                       - Tag it with `layer` (e.g. `security`, `architecture`, `lint`, `custom`).\n\
+                       - Print one concise summary line `PEEKUMI_SIGNAL: <short outcome>` (e.g. `PEEKUMI_SIGNAL: 0 raw queries`) so Peekumi's visual receipt renders it natively.\n\
+                       - Validate it via `propose_check`, and verify it catches a real failing example and passes on clean code.\n\
+                     - **Scoped semantic agent review (`reviews`)** — use ONLY when the check requires human/LLM judgment that static code analysis cannot prove (e.g. missing authorization logic, zero-downtime DB migration safety, race conditions, UX copy invariants).\n\
+                       - Scope it tightly with `paths` globs so it only runs when relevant files change.\n\
+                       - Require exact `file:line` citations in `prompt`, and set `mode` (`advisory` or `blocking`).\n\
+                       - Validate it via `propose_review` (never mix probabilistic reviews into deterministic `checks.items`).\n\n\
+                     Present the validated snippet in plain English for owner confirmation and commit.\n\n\
+                     ## Current .peekumi.json\n\
+                     ```json\n{existing_cfg}\n```"
+                );
+                Ok(json!({
+                    "description": "Design and plug in a deterministic tool/script check or scoped semantic review layer.",
+                    "messages": [{ "role": "user", "content": { "type": "text", "text": text } }],
+                }))
+            }
+            other => bail!("Unknown MCP prompt \"{other}\""),
+        }
+    }
+}
+
 /// Handles one MCP JSON-RPC 2.0 request object against `harness`.
 /// Returns `None` for JSON-RPC notifications (messages without an `id`).
 pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
@@ -1963,7 +2410,7 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
     let result: Result<Value> = match method {
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "prompts": {} },
             "serverInfo": {
                 "name": "peekumi-harness",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -1971,6 +2418,17 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": mcp_tools() })),
+        "prompts/list" => Ok(json!({ "prompts": mcp_prompts() })),
+        "prompts/get" => {
+            let name = request["params"]["name"].as_str().unwrap_or("");
+            let empty = json!({});
+            let args = if request["params"]["arguments"].is_object() {
+                &request["params"]["arguments"]
+            } else {
+                &empty
+            };
+            harness.get_mcp_prompt(name, args)
+        }
         "tools/call" => {
             let name = request["params"]["name"].as_str().unwrap_or("");
             let args = &request["params"]["arguments"];
@@ -1982,6 +2440,8 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
                 "check_rules" => harness.check_rules(args),
                 "propose_rule" => harness.propose_rule(args),
                 "propose_check" => harness.propose_check(args),
+                "propose_review" => harness.propose_review(args),
+                "record_review" => harness.record_review(args),
                 "list_proposals" => harness.list_proposals(),
                 "crap_scores" => harness.crap_scores(args),
                 "graph_lookup" => harness.graph_lookup(args),
@@ -1994,8 +2454,10 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
                     let json_text =
                         serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
                     let mut content = Vec::new();
-                    if matches!(name, "verify_all" | "verify_changes" | "check_rules")
-                        && let Some(report) = value["report"].as_str()
+                    if matches!(
+                        name,
+                        "verify_all" | "verify_changes" | "check_rules" | "record_review"
+                    ) && let Some(report) = value["report"].as_str()
                         && !report.is_empty()
                     {
                         content.push(json!({ "type": "text", "text": report }));

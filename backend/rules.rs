@@ -59,6 +59,7 @@ pub struct AcceptanceSpec {
 pub struct CheckSpec {
     pub id: String,
     pub name: String,
+    pub layer: Option<String>,
     pub command: Vec<String>,
     pub timeout_seconds: u64,
     pub expect: String,
@@ -67,6 +68,15 @@ pub struct CheckSpec {
     pub artifacts: Vec<String>,
     pub coverage: Option<String>,
     pub env: BTreeMap<String, String>,
+}
+/// One scoped semantic agent review layer (probabilistic judgment, separate from sandbox checks).
+#[derive(Clone, Debug)]
+pub struct ReviewSpec {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub paths: Vec<String>,
+    pub mode: String,
 }
 /// Validates a relative path inside the archived repository copy (no leading `/`, no `..`, no NUL).
 fn relative_path(raw: &str, field: &str) -> Result<String> {
@@ -309,6 +319,7 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             iobj.keys().all(|k| [
                 "id",
                 "name",
+                "layer",
                 "command",
                 "timeoutSeconds",
                 "expect",
@@ -336,6 +347,19 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             Some(s) if !s.trim().is_empty() && s.len() <= 120 => s.trim().to_string(),
             None if item["name"].is_null() => id.clone(),
             _ => bail!("Check {id} has an invalid name"),
+        };
+        let layer = match item["layer"].as_str() {
+            None if item["layer"].is_null() => None,
+            Some(s)
+                if !s.is_empty()
+                    && s.len() <= 32
+                    && s.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                    }) =>
+            {
+                Some(s.to_string())
+            }
+            _ => bail!("Check {id} layer must be a lowercase slug (<= 32 chars)"),
         };
         let command = command_argv(&item["command"], &format!("check {id} command"))?;
         let timeout_seconds = timeout_value(&item["timeoutSeconds"], DEFAULT_CHECK_TIMEOUT_SECS)?;
@@ -375,6 +399,7 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
         items.push(CheckSpec {
             id,
             name,
+            layer,
             command,
             timeout_seconds,
             expect,
@@ -390,6 +415,65 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
         new_tests,
         items,
     })
+}
+/// Validates and parses the optional top-level `reviews` array of scoped agent review layers.
+pub fn parse_reviews(value: &Value) -> Result<Vec<ReviewSpec>> {
+    let raw = value
+        .as_array()
+        .context("reviews configuration must be an array")?;
+    ensure!(
+        raw.len() <= 16,
+        "At most 16 agent review layers are allowed"
+    );
+    let mut ids = BTreeSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let obj = item
+            .as_object()
+            .context("Each review layer must be an object")?;
+        ensure!(
+            obj.keys()
+                .all(|k| ["id", "name", "prompt", "paths", "mode"].contains(&k.as_str())),
+            "Unknown review layer field"
+        );
+        let id = item["id"]
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+            .context("Review layer needs a valid id")?
+            .to_string();
+        ensure!(ids.insert(id.clone()), "Duplicate review layer id {id}");
+        let name = match item["name"].as_str() {
+            Some(s) if !s.trim().is_empty() && s.len() <= 120 => s.trim().to_string(),
+            None if item["name"].is_null() => id.clone(),
+            _ => bail!("Review layer {id} has an invalid name"),
+        };
+        let prompt = item["prompt"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 4000)
+            .with_context(|| format!("Review layer {id} needs a non-empty prompt (<= 4000 chars)"))?
+            .to_string();
+        let paths = glob_patterns(&item["paths"], &format!("review {id} paths"), 32)?;
+        let mode = match item["mode"].as_str() {
+            None if item["mode"].is_null() => "advisory".to_string(),
+            Some("advisory") => "advisory".to_string(),
+            Some("blocking") => "blocking".to_string(),
+            _ => bail!("Review layer {id} mode must be advisory or blocking"),
+        };
+        out.push(ReviewSpec {
+            id,
+            name,
+            prompt,
+            paths,
+            mode,
+        });
+    }
+    Ok(out)
 }
 /// The kinds of a rule and the pairs of files (source, target) that would break it (see
 /// [`Rules::breaking_pairs`]).
@@ -424,12 +508,15 @@ pub fn parse(source: &str) -> Result<Rules> {
     ensure!(
         object
             .keys()
-            .all(|k| ["version", "groups", "rules", "checks"].contains(&k.as_str())),
+            .all(|k| ["version", "groups", "rules", "checks", "reviews"].contains(&k.as_str())),
         "Unknown configuration field"
     );
     ensure!(value["version"] == 1, "Expected version 1");
     if let Some(checks) = object.get("checks").filter(|v| !v.is_null()) {
         parse_checks(checks)?;
+    }
+    if let Some(reviews) = object.get("reviews").filter(|v| !v.is_null()) {
+        parse_reviews(reviews)?;
     }
     let groups = value["groups"]
         .as_object()
@@ -1077,5 +1164,46 @@ mod tests {
         assert!(check_summary(&changed).ends_with(
             "The work changes .peekumi.json. The check uses the rules at the start commit, and the owner decides about the change."
         ));
+    }
+
+    #[test]
+    fn check_layers_and_scoped_review_layers_validate_strictly() {
+        let cfg = r#"{
+            "version": 1,
+            "groups": {"api": ["api/**"]},
+            "rules": [],
+            "checks": {
+                "items": [{
+                    "id": "sql-guard",
+                    "name": "SQL guard",
+                    "layer": "security",
+                    "command": ["node", "scripts/check-sql.mjs"]
+                }]
+            },
+            "reviews": [{
+                "id": "api-auth",
+                "name": "API auth",
+                "paths": ["api/**"],
+                "prompt": "Check auth and tenant checks.",
+                "mode": "blocking"
+            }]
+        }"#;
+        assert!(parse(cfg).is_ok());
+        let val: Value = serde_json::from_str(cfg).unwrap();
+        let checks = parse_checks(&val["checks"]).unwrap();
+        assert_eq!(checks.items[0].layer.as_deref(), Some("security"));
+        let reviews = parse_reviews(&val["reviews"]).unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].mode, "blocking");
+
+        // Reject invalid mode, unknown field, and invalid layer slug
+        assert!(parse_reviews(&json!([{"id": "a", "prompt": "x", "mode": "strict"}])).is_err());
+        assert!(parse_reviews(&json!([{"id": "a", "prompt": "x", "extra": 1}])).is_err());
+        assert!(
+            parse_checks(
+                &json!({"items": [{"id": "a", "layer": "BAD LAYER!", "command": ["true"]}]})
+            )
+            .is_err()
+        );
     }
 }

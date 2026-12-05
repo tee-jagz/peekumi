@@ -613,3 +613,164 @@ test("verification blocks leaked secrets without echoing values and flags dynami
   );
   assert.match(res.stdout, /! dynamic import: ui\/view\.py/);
 });
+
+test("custom check layer PEEKUMI_SIGNAL, scoped AGENT REVIEWS, and MCP prompts work end-to-end", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-layers-repo-"));
+  const state = await mkdtemp(path.join(tmpdir(), "peekumi-layers-state-"));
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+    await rm(state, { recursive: true, force: true });
+  });
+  await git(dir, "init", "-q", "-b", "main");
+  await mkdir(path.join(dir, "api"), { recursive: true });
+  await writeFile(
+    path.join(dir, ".peekumi.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        groups: { api: ["api/**"] },
+        rules: [],
+        checks: {
+          items: [
+            {
+              id: "sql-guard",
+              name: "SQL guard",
+              layer: "security",
+              command: [
+                "python3",
+                "-c",
+                "print('PEEKUMI_SIGNAL: 0 raw queries')",
+              ],
+            },
+          ],
+        },
+        reviews: [
+          {
+            id: "api-auth",
+            name: "API auth",
+            paths: ["api/**"],
+            prompt: "Verify every changed API handler checks auth.",
+            mode: "blocking",
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+  await writeFile(
+    path.join(dir, "api/users.py"),
+    "def list_users():\n    return []\n",
+  );
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-qm", "Initial commit");
+
+  // Dirty edit to api/users.py triggers both custom check layer and scoped blocking review
+  await writeFile(
+    path.join(dir, "api/users.py"),
+    "def list_users():\n    return ['alice']\n",
+  );
+
+  const { code, responses, stderr } = await runMcpSession(dir, state, [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "prompts/list", params: {} },
+    {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "prompts/get",
+      params: { name: "audit-architecture", arguments: { focus: "adapters" } },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "verify_all", arguments: {} },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "record_review",
+        arguments: {
+          review_id: "api-auth",
+          verdict: "fail",
+          summary: "Missing auth check",
+          reviewer: "fresh-reviewer",
+          findings: [
+            { path: "api/users.py", line: 1, message: "missing auth guard" },
+          ],
+        },
+      },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: {
+        name: "record_review",
+        arguments: {
+          review_id: "api-auth",
+          verdict: "pass",
+          summary: "Auth verified",
+          reviewer: "fresh-reviewer",
+          findings: [],
+        },
+      },
+    },
+    {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: {
+        name: "propose_review",
+        arguments: {
+          id: "migration-safety",
+          name: "Migration safety",
+          paths: ["migrations/**"],
+          prompt: "Check for destructive alters without backfill.",
+          mode: "advisory",
+        },
+      },
+    },
+  ]);
+
+  assert.equal(code, 0, stderr);
+  assert.ok(responses[0].result.capabilities.prompts);
+
+  const promptNames = responses[1].result.prompts.map((p) => p.name);
+  assert.ok(promptNames.includes("audit-architecture"));
+  assert.ok(promptNames.includes("setup-verification"));
+  assert.ok(promptNames.includes("add-check-layer"));
+
+  const auditText = responses[2].result.messages[0].content.text;
+  assert.match(auditText, /Open-closed/);
+  assert.match(auditText, /adapters/);
+
+  // Before review is recorded, blocking review keeps badge at ! REVIEW (never false PASS)
+  const initialReceipt = responses[3].result.content[0].text;
+  assert.match(initialReceipt, /PEEKUMI\s+! REVIEW/);
+  assert.match(initialReceipt, /0 raw queries/);
+  assert.match(initialReceipt, /AGENT REVIEWS/);
+  assert.match(initialReceipt, /! API auth\s+pend\s+1 file/);
+  assert.match(initialReceipt, /! 1 blocking review pending/);
+
+  // Failing blocking review flips receipt to ✗ FAIL with file:line citation + probabilistic disclosure
+  const failReceipt = responses[4].result.content[0].text;
+  assert.match(failReceipt, /PEEKUMI\s+✗ FAIL/);
+  assert.match(failReceipt, /✗ API auth\s+fail\s+1 issue/);
+  assert.match(failReceipt, /api\/users\.py:1 missing auth/);
+  assert.match(failReceipt, /~ agent reviews are probabilistic/);
+
+  // Passing review flips receipt to ✓ PASS while keeping probabilistic disclosure honest
+  const passReceipt = responses[5].result.content[0].text;
+  assert.match(passReceipt, /PEEKUMI\s+✓ PASS/);
+  assert.match(passReceipt, /✓ API auth\s+pass\s+0 issues/);
+  assert.match(passReceipt, /~ agent reviews are probabilistic/);
+
+  // propose_review validates and saves pending proposal without mutating .peekumi.json
+  const proposed = JSON.parse(responses[6].result.content[0].text);
+  assert.equal(proposed.status, "proposed");
+  assert.equal(proposed.reviewId, "migration-safety");
+  assert.equal(proposed.applied, false);
+});
