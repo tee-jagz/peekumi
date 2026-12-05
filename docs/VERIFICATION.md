@@ -1,136 +1,57 @@
-# Verification, agent harness, and CRAP scores
+# Verification, agent harness, and CRAP
 
-Peekumi helps you decide whether to accept a change from a coding agent. For each commit pair (`start` to `head`, or `HEAD` to uncommitted working-tree edits), Peekumi keeps evidence separated honestly:
+Peekumi verifies committed or uncommitted edits without trusting agent self-reports and without touching your checkout.
 
-1. **Deterministic proof (`CHECKS`, `RULES`, `SECRETS`, `CRAP RISK`):** sandboxed verification checks, fail-to-pass `newTests`, diff secret scanning, static dependency rules, and CRAP scores measured by Peekumi itself.
-2. **Scoped semantic judgment (`AGENT REVIEWS`):** optional path-scoped review layers evaluated by an independent read-only agent, always visually separated from deterministic checks and labeled as probabilistic.
-3. **External CI:** checks reported by an outside CI service, with the exact commit SHA and read time.
-4. **Blind spots (`BLIND SPOTS`):** everything nobody proved — parser gaps, internal vs external/stdlib unresolved links, dynamic imports/evals, uncovered CRAP files, skipped checks, edited tests, edited CI files, edited `.peekumi.json`, and pending reviews.
+## How verification works
 
-Peekumi never combines probabilistic judgment or degraded parser output into a false green `PASS`.
+```mermaid
+flowchart TD
+  Diff["start..head\nor HEAD -> working-tree\n(private snapshot, .peekumi/ excluded)"]
+  Cfg["Committed .peekumi.json\n(always read from start / allowlisted ref)"]
 
-## Configure checks, custom layers, and reviews in `.peekumi.json`
+  Diff --> Archive["git archive copy\n(no .git dir)"]
+  Cfg --> Sandbox["Offline OS Sandbox\nSeatbelt (macOS) · bwrap (Linux)\nno net · clean env · RO cache"]
+  Archive --> Sandbox
 
-Add `checks` and optional `reviews` to `.peekumi.json` at the root of your repository:
+  Sandbox --> Checks["CHECKS\nitems · newTests · PEEKUMI_SIGNAL"]
+  Sandbox --> Lcov["LCOV artifacts"]
 
-```json
-{
-  "version": 1,
-  "groups": {},
-  "rules": [],
-  "checks": {
-    "prepare": {
-      "command": ["npm", "ci"],
-      "timeoutSeconds": 300,
-      "cacheKey": ["package-lock.json"],
-      "cacheDirs": ["node_modules"]
-    },
-    "newTests": {
-      "command": ["node", "--test", "{files}"],
-      "timeoutSeconds": 120,
-      "paths": ["test/*.test.mjs"]
-    },
-    "items": [
-      {
-        "id": "unit",
-        "name": "Unit tests",
-        "layer": "tests",
-        "command": ["pytest", "--cov=pkg", "--cov-report=lcov:coverage/lcov.info"],
-        "timeoutSeconds": 120,
-        "expect": "pass",
-        "coverage": "coverage/lcov.info"
-      },
-      {
-        "id": "sql-guard",
-        "name": "SQL guard",
-        "layer": "security",
-        "command": ["node", "scripts/checks/sql-guard.mjs"],
-        "timeoutSeconds": 60
-      }
-    ]
-  },
-  "reviews": [
-    {
-      "id": "api-auth",
-      "name": "API auth",
-      "paths": ["api/**", "backend/routes/**"],
-      "prompt": "Verify every added or edited endpoint enforces auth and tenant isolation. Cite exact file:line for every issue.",
-      "mode": "blocking"
-    }
-  ]
-}
+  Diff --> Secrets["SECRETS & BYPASSES\ndiff secret scan · dynamic imports"]
+  Diff --> AST["RULES\nstatic AST · 3 rule forms"]
+  Lcov --> CRAP["CRAP RISK\nPython · JS/TS/Svelte · Rust"]
+  Diff --> RevMatch["AGENT REVIEWS\npath-scoped · independent read-only"]
+
+  Checks --> Receipt["Mobile-first Receipt (<= 36 chars)\nPersisted in state/verify/runs/<id>.json"]
+  Secrets --> Receipt
+  AST --> Receipt
+  CRAP --> Receipt
+  RevMatch --> Receipt
 ```
 
-Peekumi always reads `checks`, `rules`, and `reviews` from the committed `start` commit (or an allowlisted `configRef`), never from `head` or uncommitted edits. An agent cannot weaken its own guardrails in the change under review; edits to `.peekumi.json` are flagged explicitly under **Blind spots**.
+## Evidence layers (never blurred together)
 
-### Pluggable deterministic check layers (`layer` and `PEEKUMI_SIGNAL:`)
+| Section | Proof type | Runs where | Fails / blocks on |
+| --- | --- | --- | --- |
+| **`CHECKS`** (`checks.items`, `newTests`) | Deterministic | Offline OS sandbox | Non-matching exit, timeout, weak `newTests` |
+| **`RULES`** (`rules`) | Deterministic AST | Static parsers (Rust, Python, TS) | Added rule breaks; `! DEGRADED` on parser failure |
+| **`SECRETS`** (built-in) | Deterministic scan | `start..head` unified diff | AWS, GitHub, AI, Stripe, Slack, Google, PEM, hardcoded secrets (never echoed) |
+| **`CRAP RISK`** (`coverage`) | Deterministic metric | Sandboxed LCOV + AST complexity | Flags changed functions with `CRAP > 30` |
+| **`AGENT REVIEWS`** (`reviews`) | Probabilistic judgment | Fresh read-only reviewer (outside sandbox) | Blocking `pending` → `! REVIEW`; blocking `fail` → `✗ FAIL` |
+| **`BLIND SPOTS`** | Explicit limits | Always printed | Parser gaps, internal vs external unresolved, dynamic `import`/`eval`, uncovered files, edited tests/CI/config |
 
-Any CLI tool (`semgrep`, `knip`, `sqlfluff`, `cargo-audit`, `ruff`, `eslint`) or custom repo script (such as `scripts/lint-ui.mjs`) can plug into `checks.items`:
+## Receipt badges and exit codes
 
-- Tag each item with an optional `layer` slug (`tests`, `lint`, `typecheck`, `security`, `architecture`, `build`, `custom`, or any lowercase slug up to 32 chars).
-- Print a single stdout line starting with `PEEKUMI_SIGNAL:` (for example `PEEKUMI_SIGNAL: 0 raw SQL` or `PEEKUMI_SIGNAL: 3 dead exports`) and Peekumi renders that concise signal directly in the visual receipt.
-- Optional `paths` globs scope checks (and `newTests`) to matching changed files; unmatched checks record `skipped`, never `passed`.
+| Badge | Exit (`verify`/`hook`) | Meaning |
+| --- | --- | --- |
+| `✓ PASS` | `0` | All checks matched, 0 added breaks, 0 leaked secrets, 0 parser gaps, no pending/failed blocking reviews |
+| `✗ FAIL` | `1` | Check failed/timed out, rule broken, secret leaked, or blocking agent review failed |
+| `! DEGRADED` | `0` *(flagged loudly)* | Language parser failed or unavailable for files in rule scope — refuses false green `PASS` |
+| `! REVIEW` | `0` *(flagged loudly)* | Deterministic checks passed, but a `blocking` semantic review layer is still `pending` |
+| `! BLOCKED` | `2` | Sandbox unavailable, missing/invalid config, or prepare failure (fail closed) |
 
-### Scoped semantic agent review layers (`reviews`)
+## Real receipt anatomy (≤ 36 chars wide)
 
-Use top-level `reviews` only for invariants that static tools cannot prove (auth/tenant checks, zero-downtime migrations, race conditions, UX/copy rules):
-
-- `paths` globs trigger a review layer only when matching files change (`pending` vs `skipped`).
-- `mode` is `"advisory"` (default) or `"blocking"`. A pending blocking review downgrades the receipt badge to `! REVIEW`; a failing blocking review flips it to `✗ FAIL` with `file:line` citations.
-- Semantic reviews should run in a **fresh read-only reviewer context** separate from the author and attach verdicts via `record_review`. Every receipt with a recorded review explicitly discloses `~ agent reviews are probabilistic` under `BLIND SPOTS`.
-
-### Built-in diff secret scanner and dynamic-import detection
-
-Every verification run scans added diff lines in `start..head` with zero external dependencies:
-
-- **Secrets:** detects AWS keys, GitHub tokens/PATs, Anthropic/OpenAI/Stripe/Slack/Google keys, contiguous PEM private key headers, and high-confidence hardcoded credentials in non-test files. Findings fail verification (`SECRETS ! N LEAKED`) and never echo raw secret values.
-- **Dynamic imports / eval:** flags non-literal `import(expr)`, `require(expr)`, `new Function(`, `eval(`, `importlib.import_module(`, and `__import__(` added in non-test source files under `BLIND SPOTS` because static dependency rules cannot trace runtime loads.
-
-## Sandbox isolation
-
-Each verification run checks a private `git archive` copy of `head` with no `.git` folder. Your checkout, branches, and Git hooks never change.
-
-- **Prepare phase (`--prepare`):** Opt-in only. Runs inside the sandbox with network access and writes only to the private copy and the prepare cache (`$PEEKUMI_VERIFY_CACHE`). Peekumi never runs `--prepare` automatically when an agent reports.
-- **Check phase:** Runs inside the sandbox with no network access, a private empty `HOME`, a private `TMPDIR`, and a clean environment with no tokens. Any prepared cache is read-only. Access to `~/.ssh`, `~/.aws`, `~/.config/gh`, Keychains, the inspected checkout, and Peekumi state is denied.
-- **Process limits:** Each check has a timeout. When time expires, Peekumi kills the entire process group and keeps the last 64 KiB of combined output.
-- **Fail closed:** On macOS Peekumi uses Seatbelt (`/usr/bin/sandbox-exec`). On Linux Peekumi uses bubblewrap (`bwrap`) with a read-only `/tmp`. If the sandbox fails or is unavailable, the run stops with state `blocked`. Peekumi never runs repository code without a sandbox.
-
-## Command line and standalone agent harness (no PWA required)
-
-Run verification, dependency rules, CRAP scores, receipt replay, or a combined hook gate directly from a terminal or an external coding agent (Claude Code, Antigravity, Codex, Cursor) without running the Peekumi PWA:
-
-```sh
-# Bootstrap .gitignore, starter .peekumi.json (with newTests), .mcp.json, and optional hooks
-peekumi init
-peekumi init --hook          # also adds Claude Code Stop hook in .claude/settings.json
-peekumi init --cursor        # also adds Cursor verification rule in .cursor/rules/peekumi.mdc
-peekumi init --dry-run       # preview without writing files
-
-# Iterative development: snapshots uncommitted edits privately against committed HEAD config
-peekumi verify
-peekumi rules check
-peekumi crap
-peekumi hook
-peekumi hook --claude-stop   # Claude Code Stop hook JSON (blocks on fail with root-cause guidance)
-peekumi receipt [id]         # replay latest or specific persisted receipt (--full for failure logs)
-
-# Explicit commit pair
-peekumi verify --start main --head HEAD --prepare --json
-peekumi rules check --start main --head HEAD --json
-```
-
-`peekumi install`, `peekumi upgrade`, and `peekumi setup-agent` automatically:
-
-- symlink `~/.local/bin/peekumi`,
-- install the global `peekumi` agent skill into `~/.agents/skills/peekumi/SKILL.md` and `~/.claude/skills/peekumi/SKILL.md`, and
-- when Antigravity is installed (`~/.gemini/config` exists), merge `"peekumi"` into `~/.gemini/config/mcp_config.json` without touching other MCP servers.
-
-When `--head` is omitted (or `--working-tree` is passed), Peekumi snapshots uncommitted edits into its private `state/worktree-objects` store without modifying `.git`, the index, or working files — always excluding `.peekumi/`, `.strata/`, and any custom `--state-dir` inside the repository. `.peekumi.json` is still loaded strictly from the committed base commit (`HEAD` or `--start`).
-
-### Mobile-first visual receipt
-
-Every verification run persists checks, rules, secrets, CRAP risk, and scoped reviews together so `peekumi verify`, `peekumi hook`, MCP `verify_all`, and `peekumi receipt` all render the same compact (≤ 36 chars wide) receipt:
-
+**Clean pass:**
 ```text
 PEEKUMI  ✓ PASS
 [████████████] 6/6 · 0 breaks
@@ -156,74 +77,158 @@ BLIND SPOTS
 receipt: v67bfd348f8fec0
 ```
 
-Receipt status badges are fail-honest:
-
-- `✓ PASS`: all checks matched, zero added rule breaks, zero leaked secrets, zero parser gaps, and no pending/failed blocking reviews.
-- `✗ FAIL`: a check failed, a rule broke, a secret leaked, or a blocking review failed.
-- `! DEGRADED`: a language parser failed or was unavailable for files in rule scope (`limits.gaps.head` is non-empty); Peekumi never prints a false green `PASS`.
-- `! REVIEW`: deterministic checks passed, but a blocking semantic review layer is still `pending`.
-- `! BLOCKED`: sandbox unavailable, missing config, or prepare failure.
-
-Exit codes for `peekumi verify` and `peekumi hook`:
-
-- `0`: every configured check matched, zero added rule breaks, and zero leaked secrets.
-- `1`: a check failed/timed out, a rule broke, or a secret was leaked.
-- `2`: verification was blocked (missing config, invalid commits, prepare failure, or sandbox error).
-
-### Stdio MCP server (`peekumi mcp`)
-
-Register `peekumi mcp` in Claude Code, Antigravity (`~/.gemini/config/mcp_config.json`), Cursor (`.mcp.json`), or Codex so agents can invoke Peekumi directly. Every tool and prompt accepts an optional `repo` path argument so one global MCP server works across any workspace.
-
-Exposed tools:
-
-- `verify_all`: run OS-sandboxed checks, diff secret scanning, static dependency rules, CRAP risk, and scoped review matching together; returns the visual receipt first plus structured JSON (and `fixGuidance` on failure/degradation).
-- `verify_changes`: run OS-sandboxed checks + static rules + CRAP against uncommitted edits or `start..head`.
-- `check_rules`: evaluate static dependency rules and blind spots on uncommitted edits or `start..head`.
-- `propose_rule` / `propose_check` / `propose_review`: validate and trial a candidate rule, check, or scoped review layer and save it as a pending proposal (never mutates `.peekumi.json`).
-- `record_review`: attach an independent read-only agent review verdict (`pass`, `warn`, `fail`) with `file:line` citations onto a persisted receipt and return the refreshed visual receipt.
-- `list_proposals`: list pending rule, check, and review proposals awaiting owner confirmation.
-- `crap_scores`: compute before/after Python, JS/TS/Svelte, and Rust CRAP scores from sandboxed LCOV coverage.
-- `graph_lookup`: read-only static code graph queries (`overview`, `compare`, `relationships`, `search`, `cycles`).
-- `scan_repo`: read-only stack & manifest scan returning a validated starter `.peekumi.json` candidate and setup status.
-- `verification_history`: list recent persisted verification receipts.
-
-Exposed MCP prompts (`prompts/list` and `prompts/get`):
-
-- `audit-architecture`: agent-driven architectural rule discovery grounded in Peekumi's 8 engineering principles (`Layering`, `Acyclic dependencies`, `Dependency inversion`, `Open-closed`, `Separation of concerns`, `Encapsulation`, `Stable dependencies`, `Test isolation`) + live cycles and config.
-- `setup-verification`: proactive agent-driven onboarding that inspects manifests and CI workflows to configure linters, formatters, typecheckers, tests, LCOV coverage, `newTests`, and architecture rules without manual JSON editing.
-- `add-check-layer`: guides plugging in a deterministic CLI tool/script (`layer` + `PEEKUMI_SIGNAL:`) or a scoped semantic `reviews` layer.
-
-### Root-cause-first fix loop and `Stop` hook
-
-`peekumi hook --claude-stop` emits native Claude Code Stop hook JSON (`systemMessage` on pass, `decision: "block"` on fail/blocked). Across `SKILL.md`, `--claude-stop`, `verify_all`, Cursor rules, built-in sessions, and AI fix proposals, Peekumi directs agents to diagnose and fix the **underlying root cause** (never applying symptom patches or weakening tests/`.peekumi.json`) and to clearly inform the user in the final output whenever fixing the root cause required a broader change.
-
-## HTTP API
-
-- `POST /api/verify/runs`: starts a sandboxed run in the background with `{start, head, prepare?, runId?}` (owner only).
-- `GET /api/verify/runs?head=&runId=`: lists saved verification runs, newest first.
-- `GET /api/verify/runs/<id>`: reads one verification run record.
-- `GET /api/crap?base=&head=`: computes before and after CRAP scores for changed Python, JS/TS/Svelte, and Rust functions.
-
-When a task agent finishes on a repository with `checks` configured at `start`, Peekumi starts an offline verification run automatically. On a failed check, tap **Send failure to agent** to start the next round with the check output.
-
-## Approval binding
-
-An approval record on the server names the exact `start` commit, `head` commit, addressed instructions, optional owner acceptance check hash, and evidence snapshot. Merging requires an approval record that matches the current commits. Both **Update with main** and **Keep these files** (salvage) move the commits and clear the previous approval.
-
-## Coverage and CRAP scores
-
-Peekumi computes before/after CRAP scores for changed **Python, JavaScript/TypeScript/Svelte, and Rust** functions from LCOV coverage reports captured by sandboxed verification runs (`coverage` field on a check item). Coverage never comes from an agent claim.
-
-For each changed function:
-
+**Custom check + rule break + blocking review:**
 ```text
-CRAP = complexity^2 * (1 - coverage)^3 + complexity
+PEEKUMI  ✗ FAIL
+[████████████] 1/1 · 1 break
+df93712 -> working-tree (1 file)
+seatbelt · cfg df93712
+
+CHECKS
+✓ SQL guard        51ms  0 raw SQL
+
+RULES  (1 break / 1)
+api/pay.py
+  └─(imports)─✗▶ adapters/stripe.py
+     rule: no-direct-adapter
+
+AGENT REVIEWS
+✗ API auth         fail  1 issue
+  └ api/pay.py:1 missing auth check
+
+BLIND SPOTS
+~ CRAP: 1 file uncovered
+~ agent reviews are probabilistic
+
+receipt: v96a8ae34ea504a
 ```
 
-A CRAP score above `30` counts as risky. Each score records its coverage commit, verification run ID, artifact path, and calculator:
+## `.peekumi.json` schema at a glance
 
-- **Python:** uses pinned `crapper 0.1.0` when `PEEKUMI_CRAPPER_PATH` is configured (with parser SHA-256 verification), otherwise the embedded isolated Python AST complexity + LCOV calculator.
-- **JavaScript / TypeScript / Svelte:** uses Peekumi's bundled TypeScript AST helper (`--crap`) + LCOV.
-- **Rust:** uses Peekumi's in-process `syn` syntax complexity visitor + LCOV.
+```json
+{
+  "version": 1,
+  "groups": { "api": ["api/**"] },
+  "rules": [],
+  "checks": {
+    "prepare": {
+      "command": ["npm", "ci"],
+      "timeoutSeconds": 300,
+      "cacheKey": ["package-lock.json"],
+      "cacheDirs": ["node_modules"]
+    },
+    "newTests": {
+      "command": ["node", "--test", "{files}"],
+      "timeoutSeconds": 120,
+      "paths": ["test/*.test.mjs"]
+    },
+    "items": [
+      {
+        "id": "unit",
+        "name": "Unit tests",
+        "layer": "tests",
+        "command": ["pytest", "--cov=pkg", "--cov-report=lcov:coverage/lcov.info"],
+        "coverage": "coverage/lcov.info",
+        "timeoutSeconds": 120
+      },
+      {
+        "id": "sql-guard",
+        "name": "SQL guard",
+        "layer": "security",
+        "command": ["node", "scripts/checks/sql-guard.mjs"]
+      }
+    ]
+  },
+  "reviews": [
+    {
+      "id": "api-auth",
+      "name": "API auth",
+      "paths": ["api/**"],
+      "prompt": "Verify auth and tenant isolation on changed routes. Cite file:line.",
+      "mode": "blocking"
+    }
+  ]
+}
+```
 
-Unsupported languages (such as Go or Java) always show **CRAP not available** with an explicit reason and appear in `excludedFiles`. Supported files changed without LCOV coverage appear explicitly as uncovered in `BLIND SPOTS`.
+| Feature | How it works |
+| --- | --- |
+| **Custom check `layer` & `PEEKUMI_SIGNAL:`** | Tag any CLI tool (`semgrep`, `knip`, `sqlfluff`, `ruff`) or script with `layer`. Print `PEEKUMI_SIGNAL: 0 raw SQL` to render a crisp outcome directly in the receipt. |
+| **Fail-to-pass `newTests`** | Runs added/edited test files overlaid onto `start` (must fail) and `head` (must pass). Optional `paths` scopes it to sandbox-safe unit tests. Receipt shows the real test filename. |
+| **Scoped `reviews`** | Triggers only when `paths` match changed files. Evaluated by an independent read-only reviewer and attached via `record_review`. |
+| **Anti-tamper config** | Always loaded from committed `start` (or allowlisted `configRef`), never dirty `.peekumi.json`. |
+
+## Sandbox guarantees
+
+| Boundary | Prepare (`--prepare`, opt-in) | Check phase (default) |
+| --- | --- | --- |
+| **Network** | Allowed | **Denied** |
+| **Filesystem write** | Private archive + `$PEEKUMI_VERIFY_CACHE` | Private archive + private `TMPDIR`/`HOME` only (`cache` is read-only; Linux `/tmp` is `0555`) |
+| **Secrets & checkout** | `~/.ssh`, `~/.aws`, `~/.config/gh`, Keychains, checkout, `.git`, and Peekumi state denied | Same |
+| **On sandbox error** | Fail closed (`blocked`) — never runs unsandboxed | Fail closed (`blocked`) — never runs unsandboxed |
+
+## CLI reference (no PWA required)
+
+| Command | Purpose |
+| --- | --- |
+| `peekumi init [--hook] [--cursor] [--dry-run]` | Bootstrap `.gitignore`, starter `.peekumi.json` (with `newTests`), `.mcp.json`, Claude Stop hook, or Cursor rule |
+| `peekumi verify [--start R] [--head R] [--prepare] [--json]` | Run sandboxed checks + secrets + rules + CRAP + review matching on uncommitted edits (default) or `start..head` |
+| `peekumi hook [--claude-stop] [--json]` | Combined verification gate (`--claude-stop` emits Claude Code Stop hook JSON with root-cause fix guidance on block) |
+| `peekumi rules check \| propose \| proposals` | Check static rules or trial/list pending rule proposals |
+| `peekumi crap [--start R] [--head R] [--json]` | Before/after Python, JS/TS/Svelte, and Rust CRAP scores from sandboxed LCOV |
+| `peekumi receipt [id] [--full] [--json]` | Replay latest or specific persisted receipt (`--full` appends failed check logs) |
+| `peekumi mcp [dir]` | Start stdio MCP server for Claude Code, Antigravity, Cursor, or Codex |
+
+## MCP tools and prompts (`peekumi mcp`)
+
+Every tool and prompt accepts an optional `repo` path argument so one global MCP server (e.g. `~/.gemini/config/mcp_config.json`) works across all repositories.
+
+### Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `verify_all` | Full verification gate (checks + secrets + rules + CRAP + reviews); returns visual receipt + JSON + `fixGuidance` on fail |
+| `verify_changes` | Sandboxed checks + static rules + CRAP on uncommitted edits or `start..head` |
+| `check_rules` | Static dependency rules and internal/external blind spots |
+| `propose_rule` / `propose_check` / `propose_review` | Validate & trial a candidate rule, check layer, or semantic review without editing `.peekumi.json` |
+| `record_review` | Attach an independent read-only review verdict (`pass`/`warn`/`fail` + `file:line`) to a receipt |
+| `list_proposals` | List pending owner proposals |
+| `crap_scores` | Before/after multi-language CRAP scores from recorded LCOV |
+| `graph_lookup` | Read-only static graph queries (`overview`, `compare`, `relationships`, `search`, `cycles`) |
+| `scan_repo` | Read-only stack, manifest, CI, and setup status scan |
+| `verification_history` | Recent persisted receipts |
+
+### Prompts (`prompts/list`, `prompts/get`)
+
+| Prompt | What it guides the agent to do |
+| --- | --- |
+| `audit-architecture` | Collaborative 8-principle rule audit hydrated with live cycles + `.peekumi.json` (trials candidates via `propose_rule`) |
+| `setup-verification` | Proactive init reading manifests & CI to wire linters, typecheckers, tests, LCOV coverage, `newTests`, and rules |
+| `add-check-layer` | Plug in a deterministic tool/script (`layer` + `PEEKUMI_SIGNAL:`) or a scoped semantic `reviews` layer |
+
+## Multi-language CRAP risk
+
+$$\text{CRAP}(f) = \text{CC}(f)^2 \cdot (1 - \text{cov}(f))^3 + \text{CC}(f) \qquad (\text{risky if } > 30)$$
+
+| Language | Complexity engine | Coverage input |
+| --- | --- | --- |
+| **Python** | Pinned `crapper 0.1.0` (`PEEKUMI_CRAPPER_PATH`) or isolated Python AST | Sandboxed LCOV (`coverage`) |
+| **JS / TS / Svelte** | Bundled TypeScript AST (`typescript_ast.mjs --crap`) | Sandboxed LCOV (e.g. `node --test --experimental-test-coverage`) |
+| **Rust** | In-process `syn` AST visitor | Sandboxed LCOV (e.g. `cargo llvm-cov --lcov`) |
+| **Other** (Go, Java, etc.) | Explicit `CRAP not available` in `excludedFiles` | — |
+
+## Root-cause-first fix loop
+
+Across `SKILL.md`, `--claude-stop`, `verify_all`, Cursor rules, sessions, and fix proposals, Peekumi directs agents to:
+1. Diagnose and fix the **root cause** (never patch symptoms, silence warnings, or weaken tests/`.peekumi.json`).
+2. Re-verify until the receipt is clean, and quote the verbatim receipt.
+3. Explicitly inform the user in the final output whenever fixing the root cause required a **broader change**.
+
+## HTTP API (PWA mode)
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/verify/runs` | Start sandboxed verification run (`{start, head, prepare?, runId?}`, owner only) |
+| `GET /api/verify/runs?head=&runId=` | List saved verification runs, newest first |
+| `GET /api/verify/runs/<id>` | Read one persisted verification receipt |
+| `GET /api/crap?base=&head=` | Before/after CRAP scores for changed Python, JS/TS/Svelte, and Rust functions |
