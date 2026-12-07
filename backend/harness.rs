@@ -84,6 +84,9 @@ pub struct Harness {
     pub parser_root: PathBuf,
     pub python: String,
     pub node: String,
+    /// When set (`peekumi mcp --read-only-start S --read-only-head H`), locks the MCP server
+    /// strictly to read-only `graph_lookup` on `(start, head)` in `self.repo`.
+    pub lookup_scope: Option<(String, String)>,
 }
 
 impl Harness {
@@ -100,6 +103,7 @@ impl Harness {
             parser_root: default_parser_root(),
             python: default_python(),
             node: default_node(),
+            lookup_scope: None,
         })
     }
 
@@ -600,8 +604,41 @@ impl Harness {
                 repo.search(&target.head, query, prefix)
             }
             "cycles" => repo.cycles(&target.head),
+            "read_file" => {
+                let path = args["path"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .context("read_file requires a non-empty path")?;
+                let src = repo.source(&target.start, &target.head, path)?;
+                let text = src["after"]
+                    .as_str()
+                    .or_else(|| src["before"].as_str())
+                    .context("Source is unavailable or restricted for this file")?;
+                let all_lines: Vec<&str> = text.lines().collect();
+                let total = all_lines.len();
+                let start_line = args["start_line"].as_u64().unwrap_or(1).max(1) as usize;
+                let end_line = args["end_line"]
+                    .as_u64()
+                    .unwrap_or((start_line + 119) as u64)
+                    .min((start_line + 159) as u64) as usize;
+                let numbered: Vec<String> = all_lines
+                    .iter()
+                    .enumerate()
+                    .skip(start_line.saturating_sub(1))
+                    .take(end_line.saturating_sub(start_line.saturating_sub(1)))
+                    .map(|(idx, line)| format!("{}: {line}", idx + 1))
+                    .collect();
+                Ok(json!({
+                    "path": path,
+                    "startLine": start_line,
+                    "endLine": start_line.saturating_sub(1) + numbered.len(),
+                    "totalLines": total,
+                    "content": numbered.join("\n"),
+                }))
+            }
             other => bail!(
-                "Unknown graph_lookup action \"{other}\"; expected overview, compare, relationships, search, or cycles"
+                "Unknown graph_lookup action \"{other}\"; expected overview, compare, relationships, search, cycles, or read_file"
             ),
         }
     }
@@ -1377,20 +1414,53 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// Word-wraps `s` into at most `max_lines` lines of at most `width` chars (no mid-sentence `…`).
+fn wrap_text(s: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || width == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in trimmed.split_whitespace() {
+        let word_len = word.chars().count();
+        let cur_len = cur.chars().count();
+        if cur.is_empty() {
+            if word_len <= width {
+                cur.push_str(word);
+            } else {
+                cur.push_str(&truncate_chars(word, width));
+            }
+        } else if cur_len + 1 + word_len <= width {
+            cur.push(' ');
+            cur.push_str(word);
+        } else {
+            out.push(cur);
+            if out.len() >= max_lines {
+                if let Some(last) = out.last_mut() {
+                    *last = truncate_chars(last, width);
+                }
+                return out;
+            }
+            cur = if word_len <= width {
+                word.to_string()
+            } else {
+                truncate_chars(word, width)
+            };
+        }
+    }
+    if !cur.is_empty() && out.len() < max_lines {
+        out.push(cur);
+    }
+    out
+}
+
 fn rule_count_of(r: &Value) -> u64 {
     r["ruleCount"]
         .as_u64()
         .or_else(|| r["rules"].as_u64())
         .or_else(|| r["rules"].as_array().map(|a| a.len() as u64))
         .unwrap_or(0)
-}
-
-fn format_compact_count(n: u64) -> String {
-    if n >= 1000 {
-        format!("{:.1}k", n as f64 / 1000.0)
-    } else {
-        n.to_string()
-    }
 }
 
 /// Builds a compact rule-check summary suitable for persisting on a verification receipt.
@@ -1410,6 +1480,7 @@ fn compact_rules_summary(r: &Value) -> Value {
         "limits": {
             "unresolved": r["limits"]["unresolved"],
             "internalUnresolved": r["limits"]["internalUnresolved"],
+            "addedInternalUnresolved": r["limits"]["addedInternalUnresolved"],
             "externalUnresolved": r["limits"]["externalUnresolved"],
             "unanalysed": r["limits"]["unanalysed"],
             "warnings": r["limits"]["warnings"],
@@ -1568,9 +1639,6 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         .iter()
         .filter(|r| r["mode"] != "blocking" && r["status"].as_str() == Some("pending"))
         .count();
-    let any_review_ran = reviews
-        .iter()
-        .any(|r| r["status"].as_str() == Some("reviewed"));
 
     let overall_failed =
         v_state == "failed" || added_breaks > 0 || secret_count > 0 || blocking_review_failed;
@@ -1776,10 +1844,10 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         }
     }
 
-    // AGENT REVIEWS — scoped semantic review layers, visually separate from deterministic checks.
+    // AGENT REVIEWS — scoped semantic verification, visually separate from deterministic checks.
     if !reviews.is_empty() {
         lines.push(String::new());
-        lines.push("AGENT REVIEWS".to_string());
+        lines.push("AGENT REVIEWS (probabilistic)".to_string());
         for rev in &reviews {
             let name = truncate_chars(
                 rev["name"]
@@ -1835,36 +1903,23 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                         _ => p.to_string(),
                     };
                     lines.push(format!("  └ {}", truncate_chars(&loc, 32)));
-                    if !msg.is_empty() {
-                        lines.push(format!("    {}", truncate_chars(msg, 32)));
+                    for wrapped in wrap_text(msg, 32, 4) {
+                        lines.push(format!("    {wrapped}"));
                     }
                 }
             }
         }
     }
 
-    // BLIND SPOTS — always shown so unverified areas stay explicit.
+    // BLIND SPOTS — high-signal diff-scoped gaps only (no repo-wide or stdlib background noise).
     let mut spots = Vec::new();
     if let Some(r) = effective_rules {
-        let has_split = r["limits"]["internalUnresolved"].is_u64()
-            || r["limits"]["externalUnresolved"].is_u64();
-        if has_split {
-            let internal = r["limits"]["internalUnresolved"].as_u64().unwrap_or(0);
-            let external = r["limits"]["externalUnresolved"].as_u64().unwrap_or(0);
-            if internal > 0 {
-                spots.push(format!("~ {} internal unresolved", format_comma(internal)));
-            }
-            if external > 0 {
-                spots.push(format!(
-                    "~ {} external/stdlib calls",
-                    format_compact_count(external)
-                ));
-            }
-        } else {
-            let unresolved = r["limits"]["unresolved"].as_u64().unwrap_or(0);
-            if unresolved > 0 {
-                spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
-            }
+        let added_internal = r["limits"]["addedInternalUnresolved"].as_u64().unwrap_or(0);
+        if added_internal > 0 {
+            spots.push(format!(
+                "~ +{} unresolved in diff",
+                format_comma(added_internal)
+            ));
         }
         if !head_gaps.is_empty() {
             spots.extend(format_gap_lines(&head_gaps));
@@ -1945,7 +2000,8 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
         };
         spots.push(format!("! CI edited: {first}{extra}"));
     }
-    if let Some(inline) = record["inlineTestFiles"].as_array()
+    if v_state != "passed"
+        && let Some(inline) = record["inlineTestFiles"].as_array()
         && !inline.is_empty()
     {
         spots.push(format!(
@@ -1981,9 +2037,6 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     if any_external_review {
         spots.push("~ review recorded externally".to_string());
     }
-    if any_review_ran {
-        spots.push("~ agent reviews are probabilistic".to_string());
-    }
 
     lines.push(String::new());
     lines.push("BLIND SPOTS".to_string());
@@ -2011,10 +2064,6 @@ pub fn format_rules_report(result: &Value) -> String {
     let config_state = result["configState"].as_str().unwrap_or("");
     let rule_count = rule_count_of(result);
     let added = result["added"].as_array().map_or(0, Vec::len);
-    let unresolved = result["limits"]["unresolved"]
-        .as_u64()
-        .or_else(|| result["unresolved"].as_u64())
-        .unwrap_or(0);
     let unanalysed = result["limits"]["unanalysed"]
         .as_array()
         .map_or(0, Vec::len);
@@ -2071,22 +2120,14 @@ pub fn format_rules_report(result: &Value) -> String {
     }
 
     let mut spots = Vec::new();
-    let has_split = result["limits"]["internalUnresolved"].is_u64()
-        || result["limits"]["externalUnresolved"].is_u64();
-    if has_split {
-        let internal = result["limits"]["internalUnresolved"].as_u64().unwrap_or(0);
-        let external = result["limits"]["externalUnresolved"].as_u64().unwrap_or(0);
-        if internal > 0 {
-            spots.push(format!("~ {} internal unresolved", format_comma(internal)));
-        }
-        if external > 0 {
-            spots.push(format!(
-                "~ {} external/stdlib calls",
-                format_compact_count(external)
-            ));
-        }
-    } else if unresolved > 0 {
-        spots.push(format!("~ {} unresolved links", format_comma(unresolved)));
+    let added_internal = result["limits"]["addedInternalUnresolved"]
+        .as_u64()
+        .unwrap_or(0);
+    if added_internal > 0 {
+        spots.push(format!(
+            "~ +{} unresolved in diff",
+            format_comma(added_internal)
+        ));
     }
     if !head_gaps.is_empty() {
         spots.extend(format_gap_lines(&head_gaps));
@@ -2267,13 +2308,15 @@ pub fn mcp_tools() -> Value {
         },
         {
             "name": "graph_lookup",
-            "description": "Read-only static code graph inspection (overview, compare, relationships, search, cycles). Never executes repository code.",
+            "description": "Read-only static code graph and source inspection (overview, compare, relationships, search, cycles, read_file). Never executes repository code.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["overview", "compare", "relationships", "search", "cycles"]},
+                    "action": {"type": "string", "enum": ["overview", "compare", "relationships", "search", "cycles", "read_file"]},
                     "path": {"type": "string"},
                     "query": {"type": "string"},
+                    "start_line": {"type": "integer", "minimum": 1},
+                    "end_line": {"type": "integer", "minimum": 1},
                     "start": {"type": "string"},
                     "head": {"type": "string"},
                     "working_tree": {"type": "boolean"}
@@ -2401,6 +2444,7 @@ impl Harness {
             parser_root: self.parser_root.clone(),
             python: self.python.clone(),
             node: self.node.clone(),
+            lookup_scope: None,
         })
     }
     /// Renders one live MCP prompt (`audit-architecture`, `setup-verification`, or `add-check-layer`)
@@ -2528,40 +2572,83 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
             },
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": mcp_tools() })),
-        "prompts/list" => Ok(json!({ "prompts": mcp_prompts() })),
-        "prompts/get" => {
-            let name = request["params"]["name"].as_str().unwrap_or("");
-            let empty = json!({});
-            let args = if request["params"]["arguments"].is_object() {
-                &request["params"]["arguments"]
+        "tools/list" => {
+            let tools = if harness.lookup_scope.is_some() {
+                let only: Vec<Value> = mcp_tools()
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|t| t["name"] == "graph_lookup")
+                    .collect();
+                Value::Array(only)
             } else {
-                &empty
+                mcp_tools()
             };
-            harness
-                .for_args(args)
-                .and_then(|target| target.get_mcp_prompt(name, args))
+            Ok(json!({ "tools": tools }))
+        }
+        "prompts/list" => {
+            if harness.lookup_scope.is_some() {
+                Ok(json!({ "prompts": [] }))
+            } else {
+                Ok(json!({ "prompts": mcp_prompts() }))
+            }
+        }
+        "prompts/get" => {
+            if harness.lookup_scope.is_some() {
+                Err(anyhow::anyhow!(
+                    "Prompts are disabled in read-only lookup mode"
+                ))
+            } else {
+                let name = request["params"]["name"].as_str().unwrap_or("");
+                let empty = json!({});
+                let args = if request["params"]["arguments"].is_object() {
+                    &request["params"]["arguments"]
+                } else {
+                    &empty
+                };
+                harness
+                    .for_args(args)
+                    .and_then(|target| target.get_mcp_prompt(name, args))
+            }
         }
         "tools/call" => {
             let name = request["params"]["name"].as_str().unwrap_or("");
             let args = &request["params"]["arguments"];
             let empty = json!({});
             let args = if args.is_object() { args } else { &empty };
-            let outcome = harness.for_args(args).and_then(|target| match name {
-                "verify_all" => target.hook_gate(args),
-                "verify_changes" => target.verify_changes(args),
-                "check_rules" => target.check_rules(args),
-                "propose_rule" => target.propose_rule(args),
-                "propose_check" => target.propose_check(args),
-                "propose_review" => target.propose_review(args),
-                "record_review" => target.record_review(args),
-                "list_proposals" => target.list_proposals(),
-                "crap_scores" => target.crap_scores(args),
-                "graph_lookup" => target.graph_lookup(args),
-                "scan_repo" => target.scan_repo(args),
-                "verification_history" => target.verification_history(args),
-                _ => Err(anyhow::anyhow!("Unknown tool \"{name}\"")),
-            });
+            let outcome = if let Some((ref pinned_start, ref pinned_head)) = harness.lookup_scope {
+                if name != "graph_lookup" {
+                    Err(anyhow::anyhow!(
+                        "Tool \"{name}\" is disabled in read-only lookup mode"
+                    ))
+                } else {
+                    let mut scoped = args.clone();
+                    if let Some(obj) = scoped.as_object_mut() {
+                        obj.remove("repo");
+                        obj.insert("start".into(), json!(pinned_start));
+                        obj.insert("head".into(), json!(pinned_head));
+                        obj.insert("working_tree".into(), json!(false));
+                    }
+                    harness.graph_lookup(&scoped)
+                }
+            } else {
+                harness.for_args(args).and_then(|target| match name {
+                    "verify_all" => target.hook_gate(args),
+                    "verify_changes" => target.verify_changes(args),
+                    "check_rules" => target.check_rules(args),
+                    "propose_rule" => target.propose_rule(args),
+                    "propose_check" => target.propose_check(args),
+                    "propose_review" => target.propose_review(args),
+                    "record_review" => target.record_review(args),
+                    "list_proposals" => target.list_proposals(),
+                    "crap_scores" => target.crap_scores(args),
+                    "graph_lookup" => target.graph_lookup(args),
+                    "scan_repo" => target.scan_repo(args),
+                    "verification_history" => target.verification_history(args),
+                    _ => Err(anyhow::anyhow!("Unknown tool \"{name}\"")),
+                })
+            };
             Ok(match outcome {
                 Ok(value) => {
                     let json_text =
@@ -2649,6 +2736,12 @@ struct McpCli {
     /// Private state directory for verification receipts, caches, and proposals.
     #[arg(long, default_value = ".peekumi")]
     state_dir: PathBuf,
+    /// Pin MCP server strictly to read-only `graph_lookup` on `start..head` (internal reviewer mode).
+    #[arg(long, hide = true)]
+    read_only_start: Option<String>,
+    /// Pin MCP server strictly to read-only `graph_lookup` on `start..head` (internal reviewer mode).
+    #[arg(long, hide = true)]
+    read_only_head: Option<String>,
 }
 
 #[derive(Parser, Debug)]
@@ -2864,7 +2957,10 @@ pub fn init_cli(args: Vec<String>) -> ! {
 /// Entry point for `peekumi mcp [directory] [--state-dir <dir>]`.
 pub fn mcp_cli(args: Vec<String>) -> ! {
     let opts = McpCli::parse_from(args);
-    let code = match Harness::open(&opts.directory, &opts.state_dir).and_then(|h| {
+    let code = match Harness::open(&opts.directory, &opts.state_dir).and_then(|mut h| {
+        if let (Some(s), Some(e)) = (opts.read_only_start, opts.read_only_head) {
+            h.lookup_scope = Some((s, e));
+        }
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
         serve_mcp(&h, stdin.lock(), stdout.lock())
@@ -3321,8 +3417,31 @@ mod tests {
                 "ruleCount": 21,
                 "addedCount": 0,
                 "added": [],
-                "limits": { "unresolved": 11231, "unanalysed": [], "warnings": [] }
+                "limits": {
+                    "unresolved": 11231,
+                    "internalUnresolved": 110,
+                    "addedInternalUnresolved": 4,
+                    "externalUnresolved": 11121,
+                    "unanalysed": [],
+                    "warnings": []
+                }
             },
+            "reviews": [
+                {
+                    "id": "auth",
+                    "name": "Auth",
+                    "mode": "advisory",
+                    "status": "reviewed",
+                    "verdict": "warn",
+                    "source": "independent",
+                    "matchedPaths": ["app/auth.py"],
+                    "findings": [{
+                        "path": "app/auth.py",
+                        "line": 12,
+                        "message": "Missing tenant isolation check on admin export route"
+                    }]
+                }
+            ],
             "crap": {
                 "threshold": 30.0,
                 "functionsMeasured": 2,
@@ -3341,7 +3460,13 @@ mod tests {
         );
         assert!(text.contains("CRAP RISK  (1 risky >=30)"), "{text}");
         assert!(text.contains("✗ app/auth.py::login  42.3"), "{text}");
-        assert!(text.contains("~ 11,231 unresolved links"), "{text}");
+        assert!(text.contains("AGENT REVIEWS (probabilistic)"), "{text}");
+        assert!(
+            text.contains("Missing tenant isolation check") && text.contains("admin export route"),
+            "Finding should wrap cleanly without truncating away the defect: {text}"
+        );
+        assert!(text.contains("~ +4 unresolved in diff"), "{text}");
+        assert!(!text.contains("external/stdlib"), "{text}");
         assert!(text.contains("receipt: v1234567890abcd"), "{text}");
 
         // Older persisted receipts without rules explicitly say "~ not checked"
@@ -3437,5 +3562,50 @@ mod tests {
             short_check_name(&json!({"name": "JS syntax check"})),
             "JS syntax check"
         );
+    }
+
+    #[test]
+    fn read_only_mcp_locks_tools_and_revs_server_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = Harness::open(dir.path(), Path::new(".peekumi")).unwrap();
+        h.lookup_scope = Some(("aaaa".into(), "bbbb".into()));
+
+        let list = handle_mcp_request(
+            &h,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+        )
+        .unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["graph_lookup"]);
+
+        let blocked_tool = handle_mcp_request(
+            &h,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "record_review", "arguments": { "review_id": "x", "verdict": "pass" } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(blocked_tool["result"]["isError"], true);
+        assert!(
+            blocked_tool["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled in read-only lookup mode")
+        );
+
+        let prompts = handle_mcp_request(
+            &h,
+            &json!({"jsonrpc": "2.0", "id": 3, "method": "prompts/list", "params": {}}),
+        )
+        .unwrap();
+        assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 0);
     }
 }

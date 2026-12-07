@@ -755,18 +755,18 @@ test("custom check layer PEEKUMI_SIGNAL, scoped AGENT REVIEWS, and MCP prompts w
   assert.match(initialReceipt, /! API auth\s+pend\s+1 file/);
   assert.match(initialReceipt, /! 1 blocking review pending/);
 
-  // Failing blocking review flips receipt to ✗ FAIL with 2-line file:line citation + probabilistic disclosure
+  // Failing blocking review flips receipt to ✗ FAIL with 2-line file:line citation + probabilistic header
   const failReceipt = responses[4].result.content[0].text;
   assert.match(failReceipt, /PEEKUMI\s+✗ FAIL/);
+  assert.match(failReceipt, /AGENT REVIEWS \(probabilistic\)/);
   assert.match(failReceipt, /✗ API auth\s+fail\s+1 issue/);
   assert.match(failReceipt, /└ api\/users\.py:1\n\s+missing auth guard/);
-  assert.match(failReceipt, /~ agent reviews are probabilistic/);
 
-  // Passing review flips receipt to ✓ PASS while keeping probabilistic disclosure honest
+  // Passing review flips receipt to ✓ PASS while keeping probabilistic header
   const passReceipt = responses[5].result.content[0].text;
   assert.match(passReceipt, /PEEKUMI\s+✓ PASS/);
+  assert.match(passReceipt, /AGENT REVIEWS \(probabilistic\)/);
   assert.match(passReceipt, /✓ API auth\s+pass\s+0 issues/);
-  assert.match(passReceipt, /~ agent reviews are probabilistic/);
 
   // propose_review validates and saves pending proposal without mutating .peekumi.json
   const proposed = JSON.parse(responses[6].result.content[0].text);
@@ -857,8 +857,8 @@ printf '%s\n' '{"is_error":false,"result":"{\\"verdict\\":\\"fail\\",\\"summary\
   assert.equal(rev.findings.length, 1);
   assert.equal(rev.findings[0].path, "api/users.py");
   assert.match(res.report, /PEEKUMI\s+✗ FAIL/);
+  assert.match(res.report, /AGENT REVIEWS \(probabilistic\)/);
   assert.match(res.report, /└ api\/users\.py:2\n\s+missing tenant check/);
-  assert.match(res.report, /~ agent reviews are probabilistic/);
   assert.doesNotMatch(res.report, /~ review recorded externally/);
 
   // Prove the independent reviewer received the rubric, fenced api diff, excluded unrelated files, and ran outside the repo

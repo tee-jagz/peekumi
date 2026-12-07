@@ -702,6 +702,10 @@ impl Repository {
                 "added": own.into_iter().take(50).collect::<Vec<_>>(),
             })
         };
+        let added_internal = at_head["internalUnresolvedInScope"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(at_start["internalUnresolvedInScope"].as_u64().unwrap_or(0));
         let mut check = json!({
             "state": state,
             "reason": reason,
@@ -715,6 +719,7 @@ impl Repository {
             "limits": {
                 "unresolved": at_head["unresolvedInScope"],
                 "internalUnresolved": at_head["internalUnresolvedInScope"],
+                "addedInternalUnresolved": added_internal,
                 "externalUnresolved": at_head["externalUnresolvedInScope"],
                 "warnings": warnings,
                 "gaps": gaps,
