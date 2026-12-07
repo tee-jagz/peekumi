@@ -131,6 +131,10 @@ impl Harness {
             .or_else(|| args["workingTree"].as_bool())
             .unwrap_or_else(|| head.is_none() || head == Some("working-tree"));
         let prepare = args["prepare"].as_bool().unwrap_or(false);
+        let run_reviews = args["run_reviews"]
+            .as_bool()
+            .or_else(|| args["reviews"].as_bool())
+            .unwrap_or(true);
         let config_ref = args["config_ref"]
             .as_str()
             .or_else(|| args["configRef"].as_str())
@@ -149,6 +153,7 @@ impl Harness {
             config_ref,
             trial_head_checks: false,
             acceptance: None,
+            run_reviews,
         };
         verify::run_sync(&req)
     }
@@ -408,6 +413,12 @@ impl Harness {
         }
         let parsed = rules::parse_reviews(&json!([item.clone()]))?;
         let spec = &parsed[0];
+        if let Some(redirect) = rules::check_review_overlap(&spec.name, &spec.prompt) {
+            bail!(
+                "Agent review \"{}\" overlaps a deterministic check: {redirect}. Agents only check what cannot be deterministically checked.",
+                spec.id
+            );
+        }
 
         let committed_head = self.resolve_revs(None, Some("HEAD"), false)?.head;
         if let Ok(raw) = crate::process::run(
@@ -619,13 +630,19 @@ impl Harness {
         let verify_state = verify_rec["state"].as_str().unwrap_or("blocked");
         let added_breaks = rules_rec["added"].as_array().map_or(0, Vec::len);
         let rules_failed = added_breaks > 0;
-        let (state, exit_code) = if verify_state == "failed" || rules_failed {
-            ("failed", 1)
-        } else if verify_state == "blocked" {
-            ("blocked", 2)
-        } else {
-            ("passed", 0)
-        };
+        let blocking_review_blocked = verify_rec["reviews"].as_array().is_some_and(|arr| {
+            arr.iter().any(|r| {
+                r["mode"] == "blocking" && (r["verdict"] == "fail" || r["status"] == "pending")
+            })
+        });
+        let (state, exit_code) =
+            if verify_state == "failed" || rules_failed || blocking_review_blocked {
+                ("failed", 1)
+            } else if verify_state == "blocked" {
+                ("blocked", 2)
+            } else {
+                ("passed", 0)
+            };
         let summary = format!(
             "verify: {} | rules: {}",
             verify_rec["summary"].as_str().unwrap_or(verify_state),
@@ -1804,15 +1821,23 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 _ => ("?", "unk", "unreviewed".to_string()),
             };
             lines.push(format!("{mark} {name:<14} {state_col:>5}  {detail_col}"));
+            if status == "pending"
+                && let Some(err) = rev["error"].as_str().filter(|s| !s.is_empty())
+            {
+                lines.push(format!("  └ {}", truncate_chars(err, 32)));
+            }
             if matches!(verdict, "warn" | "fail") {
                 for f in findings.iter().take(3) {
                     let p = f["path"].as_str().unwrap_or("");
                     let msg = f["message"].as_str().unwrap_or("");
                     let loc = match f["line"].as_u64() {
-                        Some(ln) if ln > 0 => format!("{p}:{ln} {msg}"),
-                        _ => format!("{p} {msg}"),
+                        Some(ln) if ln > 0 => format!("{p}:{ln}"),
+                        _ => p.to_string(),
                     };
                     lines.push(format!("  └ {}", truncate_chars(&loc, 32)));
+                    if !msg.is_empty() {
+                        lines.push(format!("    {}", truncate_chars(msg, 32)));
+                    }
                 }
             }
         }
@@ -1949,6 +1974,12 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 "s"
             }
         ));
+    }
+    let any_external_review = reviews
+        .iter()
+        .any(|r| r["status"] == "reviewed" && r["source"].as_str() != Some("independent"));
+    if any_external_review {
+        spots.push("~ review recorded externally".to_string());
     }
     if any_review_ran {
         spots.push("~ agent reviews are probabilistic".to_string());
@@ -2093,6 +2124,7 @@ pub fn mcp_tools() -> Value {
                     "head": {"type": "string"},
                     "working_tree": {"type": "boolean"},
                     "prepare": {"type": "boolean"},
+                    "run_reviews": {"type": "boolean", "description": "Execute matched reviews[] via Peekumi's independent zero-tool read-only reviewer. Defaults to true."},
                     "config_ref": {"type": "string"}
                 },
                 "additionalProperties": false
@@ -2108,6 +2140,7 @@ pub fn mcp_tools() -> Value {
                     "head": {"type": "string", "description": "Target commit to check, or omit / 'working-tree' to snapshot uncommitted edits privately."},
                     "working_tree": {"type": "boolean", "description": "When true (default if head is omitted), snapshots uncommitted changes into Peekumi's private object store without modifying git or the checkout."},
                     "prepare": {"type": "boolean", "description": "Run optional sandboxed prepare step (with network) before checks. Defaults to false."},
+                    "run_reviews": {"type": "boolean", "description": "Execute matched reviews[] via Peekumi's independent zero-tool read-only reviewer. Defaults to true."},
                     "config_ref": {"type": "string", "description": "Optional allowlisted trusted ref (e.g. main) to read checks from when start has none."}
                 },
                 "additionalProperties": false
@@ -2167,7 +2200,7 @@ pub fn mcp_tools() -> Value {
         },
         {
             "name": "propose_review",
-            "description": "Validate a proposed scoped semantic agent review layer (`reviews` in .peekumi.json) without editing .peekumi.json. Use for semantic checks that static tools cannot prove (auth/tenant gaps, zero-downtime migrations, race conditions, UX invariants), scoped by `paths` and labeled separately from deterministic checks. Saves a pending proposal for explicit owner confirmation.",
+            "description": "Validate a proposed scoped semantic agent review layer (`reviews` in .peekumi.json) without editing .peekumi.json. Rejects checks that deterministic tools (formatters, linters, typecheckers, static rules[], built-in SECRETS) already cover. Use only for semantic checks static tools cannot prove, scoped by `paths`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2708,6 +2741,9 @@ struct HookCli {
     working_tree: bool,
     #[arg(long)]
     prepare: bool,
+    /// Skip running matched scoped agent reviews automatically.
+    #[arg(long)]
+    no_reviews: bool,
     #[arg(long)]
     config_ref: Option<String>,
     #[arg(long)]
@@ -3010,6 +3046,7 @@ pub fn hook_cli(args: Vec<String>) -> ! {
             "head": opts.head,
             "working_tree": use_wt,
             "prepare": opts.prepare,
+            "run_reviews": !opts.no_reviews,
             "config_ref": opts.config_ref,
         }))
     });

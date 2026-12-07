@@ -853,6 +853,7 @@ impl Workflow {
                 config_ref: None,
                 trial_head_checks: false,
                 acceptance,
+                run_reviews: true,
             });
         }
         // The owner who stopped a run knows that it stopped.

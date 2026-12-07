@@ -475,6 +475,114 @@ pub fn parse_reviews(value: &Value) -> Result<Vec<ReviewSpec>> {
     }
     Ok(out)
 }
+
+/// Returns a redirect message when a proposed agent review overlaps deterministic tooling
+/// (formatters, linters, typecheckers, static AST `rules[]`, or built-in `SECRETS` scanning)
+/// without stating a semantic check that static tools cannot prove.
+pub fn check_review_overlap(name: &str, prompt: &str) -> Option<&'static str> {
+    let text = format!(
+        "{} {}",
+        name.to_ascii_lowercase(),
+        prompt.to_ascii_lowercase()
+    );
+    let has_semantic_scope = [
+        "auth",
+        "authorization",
+        "tenant",
+        "permission",
+        "sandbox",
+        "trust",
+        "migration",
+        "backward",
+        "race",
+        "concurren",
+        "deadlock",
+        "intent",
+        "semantic",
+        "mock",
+        "tautolog",
+        "weaken",
+        "silent failure",
+        "false green",
+        "degrade",
+        "clarity",
+        "contradict",
+        "ux",
+        "copy",
+        "privacy",
+        "business logic",
+        "state transition",
+        "idempoten",
+    ]
+    .iter()
+    .any(|kw| text.contains(kw));
+    if has_semantic_scope {
+        return None;
+    }
+    if [
+        "prettier",
+        "rustfmt",
+        "gofmt",
+        "formatting",
+        "indentation",
+        "whitespace",
+        "line length",
+    ]
+    .iter()
+    .any(|kw| text.contains(kw))
+    {
+        return Some("Use a formatter in checks.items instead of an agent review");
+    }
+    if [
+        "eslint",
+        "clippy",
+        "ruff",
+        "flake8",
+        "pylint",
+        "mypy",
+        "pyright",
+        "tsc",
+        "typecheck",
+        "type error",
+        "syntax error",
+        "unused import",
+        "dead code",
+        "knip",
+    ]
+    .iter()
+    .any(|kw| text.contains(kw))
+    {
+        return Some("Use a linter or typechecker in checks.items instead of an agent review");
+    }
+    if [
+        "import boundary",
+        "dependency rule",
+        "layer violation",
+        "circular import",
+        "must not import",
+        "cannot import",
+    ]
+    .iter()
+    .any(|kw| text.contains(kw))
+    {
+        return Some("Use static AST rules[] in .peekumi.json instead of an agent review");
+    }
+    if [
+        "leaked secret",
+        "api key",
+        "hardcoded secret",
+        "private key",
+        "aws key",
+    ]
+    .iter()
+    .any(|kw| text.contains(kw))
+    {
+        return Some(
+            "Peekumi's built-in SECRETS diff scanner already checks this deterministically",
+        );
+    }
+    None
+}
 /// The kinds of a rule and the pairs of files (source, target) that would break it (see
 /// [`Rules::breaking_pairs`]).
 pub type Breaks<'a> = (Vec<String>, Vec<(&'a str, &'a str)>);
@@ -1204,6 +1312,36 @@ mod tests {
                 &json!({"items": [{"id": "a", "layer": "BAD LAYER!", "command": ["true"]}]})
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn review_overlap_rejects_deterministic_and_allows_semantic() {
+        assert!(check_review_overlap("Format check", "Check Prettier formatting").is_some());
+        assert!(check_review_overlap("Lint", "Run eslint and flag unused imports").is_some());
+        assert!(check_review_overlap("Imports", "Ensure frontend cannot import backend").is_some());
+        assert!(check_review_overlap("Secrets", "Find any leaked secret or API key").is_some());
+
+        assert!(
+            check_review_overlap(
+                "API auth",
+                "Verify tenant authorization checks on changed handlers"
+            )
+            .is_none()
+        );
+        assert!(
+            check_review_overlap(
+                "Migrations",
+                "Check backward compatibility of schema migration"
+            )
+            .is_none()
+        );
+        assert!(
+            check_review_overlap(
+                "Test intent",
+                "Flag mocked-away bugs or weakened test assertions"
+            )
+            .is_none()
         );
     }
 }

@@ -22,7 +22,7 @@ Verifies committed or uncommitted edits in an offline OS sandbox without modifyi
 | `✓ PASS` | `0` | All checks passed, 0 added breaks, 0 secrets, 0 parser gaps, no pending/failed blocking reviews |
 | `✗ FAIL` | `1` | Check failed/timed out, added rule break, secret found, or blocking review failed |
 | `! DEGRADED` | `0` | Parser failed or missing for files in rule scope |
-| `! REVIEW` | `0` | Checks passed; blocking semantic review is `pending` |
+| `! REVIEW` | `1` | Checks passed; blocking semantic review is `pending` or errored (fail closed) |
 | `! BLOCKED` | `2` | Sandbox error, missing/invalid config, or `prepare` failure (fail closed) |
 
 ## Receipts
@@ -129,7 +129,7 @@ receipt: v96a8ae34ea504a
 
 - **Custom check layers:** Set `layer` on any `checks.items` entry. Print `PEEKUMI_SIGNAL: <text>` to stdout to set its receipt summary.
 - **`newTests`:** Overlays added/edited test files onto `start` (must fail) and `head` (must pass). Optional `paths` filters to sandbox-safe tests.
-- **`reviews`:** Runs only when `paths` match changed files. Verdicts attach via `record_review`.
+- **`reviews`:** Runs automatically when `paths` match changed files via Peekumi's zero-tool read-only reviewer (`source: "independent"`). Pass `--no-reviews` (`run_reviews: false` in MCP) to skip automatic execution, or attach externally via `record_review` (`source: "recorded"`, flagged in `BLIND SPOTS`). Findings are grounded strictly to `matchedPaths` and capped at 3. `propose_review` rejects checks that deterministic tools (`checks.items`, `rules[]`, `SECRETS`) already cover.
 - **Config ref:** Always loaded from committed `start` (or allowlisted `configRef`), never uncommitted `.peekumi.json`.
 
 ## Sandbox
@@ -146,8 +146,8 @@ receipt: v96a8ae34ea504a
 | Command | Action |
 | --- | --- |
 | `peekumi init [--hook] [--cursor] [--dry-run]` | Create `.gitignore`, `.peekumi.json`, `.mcp.json`, Claude Stop hook, or Cursor rule |
-| `peekumi verify [--start R] [--head R] [--prepare] [--json]` | Verify uncommitted edits (default) or `start..head` |
-| `peekumi hook [--claude-stop] [--json]` | Run verification gate (`--claude-stop` outputs Claude Stop hook JSON) |
+| `peekumi verify [--start R] [--head R] [--prepare] [--no-reviews] [--json]` | Verify uncommitted edits (default) or `start..head` |
+| `peekumi hook [--no-reviews] [--claude-stop] [--json]` | Run verification gate (`--claude-stop` outputs Claude Stop hook JSON) |
 | `peekumi rules check \| propose \| proposals` | Check rules or trial/list pending proposals |
 | `peekumi crap [--start R] [--head R] [--json]` | Before/after CRAP scores from sandboxed LCOV |
 | `peekumi receipt [id] [--full] [--json]` | Print latest or specific receipt (`--full` includes failure logs) |

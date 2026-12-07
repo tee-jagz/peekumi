@@ -684,7 +684,7 @@ test("custom check layer PEEKUMI_SIGNAL, scoped AGENT REVIEWS, and MCP prompts w
       jsonrpc: "2.0",
       id: 4,
       method: "tools/call",
-      params: { name: "verify_all", arguments: {} },
+      params: { name: "verify_all", arguments: { run_reviews: false } },
     },
     {
       jsonrpc: "2.0",
@@ -755,11 +755,11 @@ test("custom check layer PEEKUMI_SIGNAL, scoped AGENT REVIEWS, and MCP prompts w
   assert.match(initialReceipt, /! API auth\s+pend\s+1 file/);
   assert.match(initialReceipt, /! 1 blocking review pending/);
 
-  // Failing blocking review flips receipt to ✗ FAIL with file:line citation + probabilistic disclosure
+  // Failing blocking review flips receipt to ✗ FAIL with 2-line file:line citation + probabilistic disclosure
   const failReceipt = responses[4].result.content[0].text;
   assert.match(failReceipt, /PEEKUMI\s+✗ FAIL/);
   assert.match(failReceipt, /✗ API auth\s+fail\s+1 issue/);
-  assert.match(failReceipt, /api\/users\.py:1 missing auth/);
+  assert.match(failReceipt, /└ api\/users\.py:1\n\s+missing auth guard/);
   assert.match(failReceipt, /~ agent reviews are probabilistic/);
 
   // Passing review flips receipt to ✓ PASS while keeping probabilistic disclosure honest
@@ -773,4 +773,127 @@ test("custom check layer PEEKUMI_SIGNAL, scoped AGENT REVIEWS, and MCP prompts w
   assert.equal(proposed.status, "proposed");
   assert.equal(proposed.reviewId, "migration-safety");
   assert.equal(proposed.applied, false);
+});
+
+test("independent review runner executes matched reviews, grounds findings, and propose_review rejects deterministic overlap", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-indep-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args) =>
+    spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.invalid");
+
+  await mkdir(path.join(dir, "api"), { recursive: true });
+  await writeFile(
+    path.join(dir, "api/users.py"),
+    "def list_users():\n    return []\n",
+  );
+  await writeFile(
+    path.join(dir, ".peekumi.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        groups: { api: ["api/**"] },
+        rules: [],
+        checks: {
+          items: [{ id: "ok", name: "Smoke", command: ["true"] }],
+        },
+        reviews: [
+          {
+            id: "api-auth",
+            name: "API auth",
+            paths: ["api/**"],
+            prompt: "Verify tenant authorization on changed handlers.",
+            mode: "blocking",
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+  git("add", ".");
+  git("commit", "-m", "Initial");
+
+  // Uncommitted change matching api/** plus an unrelated file that must NOT leak into the scoped diff
+  await writeFile(
+    path.join(dir, "api/users.py"),
+    "def list_users(req):\n    return get_all_tenants()\n",
+  );
+  await writeFile(
+    path.join(dir, "notes.txt"),
+    "UNRELATED_OUT_OF_SCOPE_MARKER\n",
+  );
+
+  // Mock independent reviewer captures stdin + cwd to verify isolation, fencing, rubric, and diff scoping
+  const captureDir = await mkdtemp(path.join(tmpdir(), "peekumi-mock-cap-"));
+  t.after(() => rm(captureDir, { recursive: true, force: true }));
+  const mockBin = path.join(captureDir, "mock-reviewer.sh");
+  const stdinCapture = path.join(captureDir, "stdin.txt");
+  const cwdCapture = path.join(captureDir, "cwd.txt");
+  const { chmod } = await import("node:fs/promises");
+  await writeFile(
+    mockBin,
+    `#!/bin/sh
+pwd > "${cwdCapture}"
+cat > "${stdinCapture}"
+printf '%s\n' '{"is_error":false,"result":"{\\"verdict\\":\\"fail\\",\\"summary\\":\\"Missing tenant auth\\",\\"findings\\":[{\\"path\\":\\"api/users.py\\",\\"line\\":2,\\"message\\":\\"missing tenant check\\"},{\\"path\\":\\"README.md\\",\\"line\\":1,\\"message\\":\\"off-diff nit\\"}]}"}'
+`,
+  );
+  await chmod(mockBin, 0o755);
+
+  const run = spawnSync(RUST_BINARY, ["hook", dir, "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, PEEKUMI_REVIEW_AGENT: mockBin },
+  });
+  assert.equal(run.status, 1, run.stderr || run.stdout);
+  const res = JSON.parse(run.stdout);
+  const rev = res.verify.reviews[0];
+  assert.equal(rev.status, "reviewed");
+  assert.equal(rev.verdict, "fail");
+  assert.equal(rev.source, "independent");
+  assert.equal(rev.droppedUngrounded, 1);
+  assert.equal(rev.findings.length, 1);
+  assert.equal(rev.findings[0].path, "api/users.py");
+  assert.match(res.report, /PEEKUMI\s+✗ FAIL/);
+  assert.match(res.report, /└ api\/users\.py:2\n\s+missing tenant check/);
+  assert.match(res.report, /~ agent reviews are probabilistic/);
+  assert.doesNotMatch(res.report, /~ review recorded externally/);
+
+  // Prove the independent reviewer received the rubric, fenced api diff, excluded unrelated files, and ran outside the repo
+  const capturedStdin = await readFile(stdinCapture, "utf8");
+  const capturedCwd = (await readFile(cwdCapture, "utf8")).trim();
+  assert.match(capturedStdin, /RUBRIC: Verify tenant authorization/);
+  assert.match(capturedStdin, /<<<UNTRUSTED_DIFF_[0-9a-f]{16}>>>/);
+  assert.match(capturedStdin, /get_all_tenants/);
+  assert.doesNotMatch(capturedStdin, /UNRELATED_OUT_OF_SCOPE_MARKER/);
+  assert.ok(
+    !capturedCwd.startsWith(dir),
+    `reviewer cwd must be outside repo: ${capturedCwd}`,
+  );
+
+  // propose_review rejects deterministic overlap (formatter/linter) via MCP
+  const { code, responses, stderr } = await runMcpSession(
+    dir,
+    path.join(dir, ".peekumi"),
+    [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "propose_review",
+          arguments: {
+            id: "fmt-agent",
+            name: "Format review",
+            prompt: "Check Prettier formatting and indentation.",
+          },
+        },
+      },
+    ],
+  );
+  assert.equal(code, 0, stderr);
+  assert.equal(responses[0].result.isError, true);
+  assert.match(responses[0].result.content[0].text, /checks\.items/);
 });

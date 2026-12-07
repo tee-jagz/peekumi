@@ -1114,6 +1114,7 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                 } else {
                     None
                 };
+                let run_reviews = body["reviews"].as_bool().unwrap_or(true);
                 return match tokio::task::spawn_blocking(move || {
                     verify::start_background(verify::Request {
                         repo,
@@ -1127,6 +1128,7 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                         config_ref,
                         trial_head_checks,
                         acceptance,
+                        run_reviews,
                     })
                 })
                 .await
