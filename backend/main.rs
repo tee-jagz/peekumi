@@ -80,7 +80,7 @@ struct Options {
     head: String,
     #[arg(long)]
     secure_cookie: bool,
-    /// Private state directory; `.peekumi` by default, or an existing `.strata` from before the rename.
+    /// Private state directory; `.peekumi` by default.
     #[arg(long, default_value = ".peekumi")]
     state_dir: PathBuf,
     #[arg(long,env = "PEEKUMI_PARSER_ROOT",default_value=env!("CARGO_MANIFEST_DIR"))]
@@ -745,18 +745,14 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
     let bearer = header(request.headers(), "authorization")
         .strip_prefix("Bearer ")
         .unwrap_or("");
-    // The current cookie wins; one saved before the rename is only a fallback, so a stale
-    // former cookie left in the browser cannot shadow a fresh pairing.
     let cookies: Vec<&str> = header(request.headers(), "cookie")
         .split(';')
         .map(str::trim)
         .collect();
-    let named = |name: String| {
-        let prefix = format!("{name}=");
-        cookies.iter().find_map(|c| c.strip_prefix(&prefix))
-    };
-    let session = named(app.cookie_name.clone())
-        .or_else(|| named(app.cookie_name.replacen("peekumi_", "strata_", 1)))
+    let prefix = format!("{}=", app.cookie_name);
+    let session = cookies
+        .iter()
+        .find_map(|c| c.strip_prefix(&prefix))
         .unwrap_or("");
     let role = if equal(bearer, &app.token) {
         Some("owner".to_string())
@@ -953,11 +949,7 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
         )
         .await;
     }
-    // The former header name still works for pages loaded before the rename.
-    let selected = match header(request.headers(), "x-peekumi-repository") {
-        "" => header(request.headers(), "x-strata-repository"),
-        name => name,
-    };
+    let selected = header(request.headers(), "x-peekumi-repository");
     let app = if selected.is_empty() {
         app
     } else {
@@ -1523,22 +1515,7 @@ fn token(options: &Options) -> Result<String> {
         Err(e) => Err(e.into()),
     }
 }
-/// Copies each former `STRATA_*` setting to its `PEEKUMI_*` name when that is unset, so
-/// configurations from before the rename keep working.
-fn adopt_former_settings() {
-    for (key, value) in std::env::vars_os() {
-        let Some(rest) = key.to_str().and_then(|k| k.strip_prefix("STRATA_")) else {
-            continue;
-        };
-        let current = format!("PEEKUMI_{rest}");
-        if std::env::var_os(&current).is_none() {
-            // SAFETY: runs first in main, before the runtime or any other thread starts.
-            unsafe { std::env::set_var(current, value) };
-        }
-    }
-}
 fn main() -> Result<()> {
-    adopt_former_settings();
     match std::env::args().nth(1).as_deref() {
         Some("verify") => {
             let mut args: Vec<String> = std::env::args().collect();
@@ -1587,13 +1564,6 @@ fn main() -> Result<()> {
 /// Returns startup, configuration, repository or listener errors.
 async fn serve() -> Result<()> {
     let mut options = Options::parse();
-    // Before the rename the default state directory was `.strata`; keep using it if present.
-    if options.state_dir == std::path::Path::new(".peekumi")
-        && !options.state_dir.exists()
-        && std::path::Path::new(".strata").is_dir()
-    {
-        options.state_dir = ".strata".into();
-    }
     options.directory = options
         .directory
         .canonicalize()

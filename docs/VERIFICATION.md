@@ -4,29 +4,7 @@ Peekumi verifies committed or uncommitted edits without trusting agent self-repo
 
 ## How verification works
 
-```mermaid
-flowchart TD
-  Diff["start..head\nor HEAD -> working-tree\n(private snapshot, .peekumi/ excluded)"]
-  Cfg["Committed .peekumi.json\n(always read from start / allowlisted ref)"]
-
-  Diff --> Archive["git archive copy\n(no .git dir)"]
-  Cfg --> Sandbox["Offline OS Sandbox\nSeatbelt (macOS) · bwrap (Linux)\nno net · clean env · RO cache"]
-  Archive --> Sandbox
-
-  Sandbox --> Checks["CHECKS\nitems · newTests · PEEKUMI_SIGNAL"]
-  Sandbox --> Lcov["LCOV artifacts"]
-
-  Diff --> Secrets["SECRETS & BYPASSES\ndiff secret scan · dynamic imports"]
-  Diff --> AST["RULES\nstatic AST · 3 rule forms"]
-  Lcov --> CRAP["CRAP RISK\nPython · JS/TS/Svelte · Rust"]
-  Diff --> RevMatch["AGENT REVIEWS\npath-scoped · independent read-only"]
-
-  Checks --> Receipt["Mobile-first Receipt (<= 36 chars)\nPersisted in state/verify/runs/<id>.json"]
-  Secrets --> Receipt
-  AST --> Receipt
-  CRAP --> Receipt
-  RevMatch --> Receipt
-```
+![Peekumi verification pipeline](diagrams/verification-pipeline.svg)
 
 ## Evidence layers (never blurred together)
 

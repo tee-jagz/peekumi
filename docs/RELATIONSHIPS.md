@@ -12,21 +12,7 @@ Peekumi extracts static declaration relationships (`imports`, `calls`, `implemen
 
 ## The 3 rule forms (`.peekumi.json`)
 
-```mermaid
-flowchart LR
-  subgraph Deny["1. from + to (Deny)"]
-    D1["domain/**"] -. "✗ forbidden" .-> D2["adapters/**"]
-  end
-  subgraph Only["2. from + only (Allowlist · fail-closed)"]
-    O1["services/**"] -->|"✓ allowed"| O2["store/** · shared/**"]
-    O1 -. "✗ any new folder" .-> O3["other/**"]
-  end
-  subgraph Layers["3. layers (Top -> Bottom)"]
-    L1["routes"] -->|"✓ down"| L2["services"]
-    L2 -->|"✓ down"| L3["store"]
-    L3 -. "✗ upward" .-> L1
-  end
-```
+![Three dependency rule forms](diagrams/rules-engine.svg)
 
 ```json
 {
@@ -59,7 +45,7 @@ flowchart LR
 
 | Property | Contract |
 | --- | --- |
-| **Trust boundary** | Always evaluated from committed `.peekumi.json` (or `.strata.json`) at `start`. Uncommitted edits to `.peekumi.json` never weaken checks. |
+| **Trust boundary** | Always evaluated from committed `.peekumi.json` at `start`. Uncommitted edits to `.peekumi.json` never weaken checks. |
 | **Glob syntax** | Relative paths only: `*` (one segment), `**` (cross-folder), `?` (one byte). No regex, negation, `..`, or leading `/`. |
 | **Limits** | Max 64 KiB file, 100 groups, 100 rules, 100 patterns/group, 256 bytes/pattern. Unknown keys or duplicate IDs fail closed. |
 | **Self-edges** | A file using itself never breaks a rule. Putting the same group in `from` and `to` keeps sibling files apart. |
@@ -93,14 +79,7 @@ Peekumi’s rule audits — both in the PWA (**Propose rules**) and via MCP (`au
 
 ## Agent rule audits & proposed fixes
 
-```mermaid
-flowchart LR
-  Scan["Read-only graph\noverview · cycles · READMEs"] --> Audit["8-principle Audit\n(PWA or MCP audit-architecture)"]
-  Audit --> Trial["Live trial (propose_rule)\nbreaks · unresolved · dedupe"]
-  Trial --> Owner["Owner picks rules\ncommits .peekumi.json"]
-  Owner --> Breaks["Added breaks on PR / edit"]
-  Breaks --> Fix["Root-cause fix loop\n(Propose fixes / verify_all)"]
-```
-
-- **No silent overwrites:** Proposals never edit `.peekumi.json`. If a proposed group name collides with an existing group having different globs, Peekumi assigns a fresh name (`ui-2`).
-- **Root-cause fixes:** Both PWA **Propose fixes** and standalone agent loops target architectural root causes rather than wrapper workarounds or weakened rules.
+1. **Scan** — Read-only graph overview, cycles, and directory READMEs.
+2. **Audit & live trial** — 8-principle audit (PWA **Propose rules** or MCP `audit-architecture`) tests each rule with `propose_rule` for live breaks, unresolved edges, and deduplication.
+3. **Commit** — Owner picks rules and commits `.peekumi.json` (proposals never edit it directly; group name collisions get a fresh name like `ui-2`).
+4. **Root-cause fix loop** — Added breaks trigger PWA **Propose fixes** or agent `verify_all` fixes targeting architectural root causes rather than wrapper workarounds or weakened rules.

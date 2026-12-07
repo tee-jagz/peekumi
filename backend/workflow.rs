@@ -920,9 +920,8 @@ impl Workflow {
                 self.git(&["merge-base","--is-ancestor",run["base"].as_str().unwrap(),&sha])?;
                 self.git(&["merge-base","--is-ancestor",&sha,run["branch"].as_str().unwrap()])?;
                 let trailers=self.git(&["show","-s","--format=%(trailers:only,unfold)",&sha])?;
-                // Commits from runs started before the rename carry Strata- trailers; both are accepted.
                 let missing:Vec<String>=[format!("Run: {id}"),format!("Comment: {cid}"),format!("Agent: {}",run["agent"].as_str().unwrap())].into_iter()
-                    .filter(|required|!trailers.lines().any(|l|l==format!("Peekumi-{required}")||l==format!("Strata-{required}")))
+                    .filter(|required|!trailers.lines().any(|l|l==format!("Peekumi-{required}")))
                     .map(|required|format!("Peekumi-{required}")).collect();
                 // Git reads trailers only from the last paragraph, so the error says what it found.
                 ensure!(missing.is_empty(),"Commit is missing required attribution trailers: {}. Git found these trailers: {}. Put all trailers together in the last paragraph of the message, with no blank line between them, then amend the commit and report again",

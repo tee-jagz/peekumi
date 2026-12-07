@@ -20,31 +20,16 @@ import { createCloudflareProvider } from "./tunnel/cloudflare.mjs";
 import { tunnelName } from "./tunnel/select.mjs";
 const tunnel = createTailscaleProvider(run);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-/** Reads a PEEKUMI_* setting, or its STRATA_* name from before the rename. */
-const setting = (name) =>
-  process.env["PEEKUMI_" + name] ?? process.env["STRATA_" + name];
-// The private state directory. Without a setting it is ~/.local/share/peekumi; an existing
-// ~/.local/share/strata from before the rename is used in place until `start` moves it.
-const newState = join(homedir(), ".local/share/peekumi"),
-  formerState = join(homedir(), ".local/share/strata");
-const chosenState = setting("HOME");
+/** Reads a PEEKUMI_* environment variable. */
+const setting = (name) => process.env["PEEKUMI_" + name];
+// Private state directory (default ~/.local/share/peekumi).
 const state = resolve(
-  chosenState ||
-    (!(await exists(newState)) && (await exists(formerState))
-      ? formerState
-      : newState),
+  setting("HOME") || join(homedir(), ".local/share/peekumi"),
 );
 const configPath = join(state, "config.json");
 const serviceId = (path) =>
   createHash("sha256").update(path).digest("hex").slice(0, 12);
 const service = "dev.peekumi." + serviceId(state);
-// Service registrations from before the rename, which start and stop retire.
-const formerServices = [
-  ...new Set([
-    "dev.repostrata." + serviceId(state),
-    "dev.repostrata." + serviceId(formerState),
-  ]),
-];
 const system = platform();
 const uid = process.getuid?.();
 const node = process.execPath;
@@ -158,33 +143,6 @@ const unitFor = (label) =>
   join(homedir(), ".config/systemd/user", label + ".service");
 const plist = plistFor(service);
 const unit = unitFor(service);
-/** Stops and removes the service registrations from before the rename, if any exist. */
-async function retireFormerServices() {
-  const { rm } = await import("node:fs/promises");
-  for (const label of formerServices) {
-    const file = system === "darwin" ? plistFor(label) : unitFor(label);
-    if (!(await exists(file))) continue;
-    try {
-      if (system === "darwin")
-        run("launchctl", ["bootout", `gui/${uid}`, file]);
-      else run("systemctl", ["--user", "disable", "--now", label]);
-    } catch {}
-    await rm(file, { force: true });
-  }
-  if (system === "linux" && serviceManagerAvailable())
-    try {
-      run("systemctl", ["--user", "daemon-reload"]);
-    } catch {}
-}
-/** Moves ~/.local/share/strata to ~/.local/share/peekumi when it is the state in use, no
- * setting chose another place, nothing is serving from it and the new folder is free. */
-async function moveFormerState() {
-  if (chosenState || state !== formerState || (await exists(newState)))
-    return state;
-  await rename(formerState, newState);
-  console.log(`Moved ${formerState} to ${newState}`);
-  return newState;
-}
 async function running() {
   try {
     const c = await config();
@@ -269,19 +227,6 @@ async function start() {
     console.log("Peekumi is already serving on port " + c.port);
     return;
   }
-  await retireFormerServices();
-  if ((await moveFormerState()) !== state) {
-    // The state moved; run again so every path, label and log points at the new folder.
-    const again = spawnSync(
-      process.execPath,
-      [...process.execArgv, ...process.argv.slice(1)],
-      {
-        stdio: "inherit",
-      },
-    );
-    process.exitCode = again.status ?? 1;
-    return;
-  }
   let occupied = false;
   try {
     await fetch(`http://127.0.0.1:${c.port}/`, {
@@ -320,8 +265,6 @@ async function start() {
 async function stop() {
   if (!serviceManagerAvailable()) throw new Error(NO_SERVICE_MANAGER);
   await ensureIdle();
-  // The service may still be registered under its name from before the rename.
-  await retireFormerServices();
   try {
     if (system === "darwin") run("launchctl", ["bootout", `gui/${uid}`, plist]);
     else run("systemctl", ["--user", "disable", "--now", service]);
@@ -682,7 +625,6 @@ async function main() {
     if (c.tailscaleOwner) params.push("--tailscale-owner", c.tailscaleOwner);
     const env = { ...process.env, PATH: servicePath() };
     delete env.PEEKUMI_TOKEN;
-    delete env.STRATA_TOKEN;
     const child = spawn(executable, params, { stdio: "inherit", env });
     for (const signal of ["SIGTERM", "SIGINT"])
       process.on(signal, () => child.kill(signal));
@@ -824,9 +766,6 @@ async function main() {
         '#!/bin/sh\nself=$0\nwhile [ -L "$self" ]; do\n  target=$(readlink "$self")\n  case $target in /*) self=$target ;; *) self=$(dirname -- "$self")/$target ;; esac\ndone\nPEEKUMI_ROOT=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)\nexec "$PEEKUMI_ROOT/libexec/node" "$PEEKUMI_ROOT/scripts/manage.mjs" "$@"\n',
         { mode: 0o755 },
       );
-      // The command's name before the rename keeps working.
-      const { symlink } = await import("node:fs/promises");
-      await symlink("peekumi", join(staging, "bin/strata"));
       await chmod(join(staging, "libexec/peekumi"), 0o755);
       await chmod(join(staging, "libexec/node"), 0o755);
       // The bundle copies the running Node binary. Refuse one that depends on shared
@@ -885,7 +824,7 @@ async function main() {
     return;
   }
   console.log(
-    "Peekumi setup\n  init [dir] [--hook] [--dry-run]  Bootstrap .peekumi.json, .gitignore & .mcp.json\n  verify | rules | crap | hook | receipt | mcp  Standalone verification harness (no PWA required)\n  setup-agent  Install ~/.local/bin/peekumi symlink and global agent SKILL.md\n  doctor\n  install|upgrade [directory]\n  repo add|remove <path> | repo list\n  port <port>\n  start | stop | restart | serve | status | logs\n  share [--tunnel tailscale]  Private Tailscale HTTPS access (default)\n  share --tunnel cloudflare  PUBLIC temporary HTTPS URL; downloads verified cloudflared, stays in foreground\n  pair [--read-only]     Print a private device pairing link\n  devices [revoke <id>]\n\nPEEKUMI_HOME (or the former STRATA_HOME) selects the private registry/state directory. Agents: read docs/SETUP.md.",
+    "Peekumi setup\n  init [dir] [--hook] [--dry-run]  Bootstrap .peekumi.json, .gitignore & .mcp.json\n  verify | rules | crap | hook | receipt | mcp  Standalone verification harness (no PWA required)\n  setup-agent  Install ~/.local/bin/peekumi symlink and global agent SKILL.md\n  doctor\n  install|upgrade [directory]\n  repo add|remove <path> | repo list\n  port <port>\n  start | stop | restart | serve | status | logs\n  share [--tunnel tailscale]  Private Tailscale HTTPS access (default)\n  share --tunnel cloudflare  PUBLIC temporary HTTPS URL; downloads verified cloudflared, stays in foreground\n  pair [--read-only]     Print a private device pairing link\n  devices [revoke <id>]\n\nPEEKUMI_HOME selects the private registry/state directory. Agents: read docs/SETUP.md.",
   );
 }
 

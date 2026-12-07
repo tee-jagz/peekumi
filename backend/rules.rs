@@ -15,8 +15,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
-/// Rule configuration files, preferred first: `.peekumi.json`, then `.strata.json` from before the rename.
-pub const CONFIG_FILES: [&str; 2] = [".peekumi.json", ".strata.json"];
+/// Rule configuration file: `.peekumi.json`.
+pub const CONFIG_FILES: [&str; 1] = [".peekumi.json"];
 /// Maximum timeout allowed for a single check or prepare command (30 minutes).
 pub const MAX_TIMEOUT_SECS: u64 = 1800;
 /// Default timeout for a check command.

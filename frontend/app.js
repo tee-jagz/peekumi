@@ -742,7 +742,7 @@ async function boot(refresh = false, branch = viewingBranch) {
       local = new Set(
         metadata.branches.filter((b) => !b.remote).map((b) => b.name),
       ),
-      internal = /^(worktree-agent-|peekumi\/(run|session)-|strata\/run-)/;
+      internal = /^(worktree-agent-|peekumi\/(run|session)-)/;
     picker.replaceChildren();
     if (viewingPr && !metadata.selectedBranch) {
       const option = element("option", "", "Select a branch");

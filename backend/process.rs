@@ -112,8 +112,6 @@ pub fn run_env(
         .envs(env.iter().map(|(k, v)| (k, v)))
         .env_remove("PEEKUMI_TOKEN")
         .env_remove("PEEKUMI_REPORT_TOKEN")
-        .env_remove("STRATA_TOKEN")
-        .env_remove("STRATA_REPORT_TOKEN")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -182,8 +180,6 @@ pub fn stream_lines(
     command
         .env_remove("PEEKUMI_TOKEN")
         .env_remove("PEEKUMI_REPORT_TOKEN")
-        .env_remove("STRATA_TOKEN")
-        .env_remove("STRATA_REPORT_TOKEN")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

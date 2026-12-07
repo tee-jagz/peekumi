@@ -238,13 +238,13 @@ fn trusted_branch_tips(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Returns true when the start commit has a `.peekumi.json` (or `.strata.json`) containing a
+/// Returns true when the start commit has a `.peekumi.json` containing a
 /// `checks` section. Used to decide whether to auto-start verification when an agent reports.
 pub fn has_checks_at(repo: &Path, commit: &str) -> bool {
     matches!(load_config_at(repo, commit), Ok(Some((_, Some(_)))))
 }
 
-/// Loads `.peekumi.json` (or `.strata.json`) from one exact commit and parses its `checks` section.
+/// Loads `.peekumi.json` from one exact commit and parses its `checks` section.
 fn load_config_at(repo: &Path, commit: &str) -> Result<Option<(String, Option<ChecksConfig>)>> {
     for name in crate::rules::CONFIG_FILES {
         if let Ok(source) = git(repo, &["show", &format!("{commit}:{name}")]) {

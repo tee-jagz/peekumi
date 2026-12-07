@@ -167,7 +167,7 @@ export function createCloudflareProvider({
         await writeFile(config, "{}\n", { mode: 0o600 });
         const env = Object.fromEntries(
           Object.entries(process.env).filter(
-            ([key]) => !/^(TUNNEL_|CLOUDFLARED_|PEEKUMI_|STRATA_)/.test(key),
+            ([key]) => !/^(TUNNEL_|CLOUDFLARED_|PEEKUMI_)/.test(key),
           ),
         );
         signal.throwIfAborted();

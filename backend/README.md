@@ -26,7 +26,7 @@ The Rust backend serves the authenticated API. It reads committed Git objects an
 - `index.rs`: The persistent SQLite syntax cache.
 - `process.rs`: Limited execution of Git and parser subprocesses with one shared executable resolver (`resolve_executable`) for bundled siblings, active `PATH`, and standard macOS/Linux toolchain directories.
 - `push.rs`: Web Push notifications to the owner's devices. It keeps the subscriptions and the VAPID key in the server's private folder. It encrypts each message for its device (RFC 8291) and sends it with `curl`. It accepts only the endpoints of known push services.
-- `worktree.rs`: Uncommitted changes as a private commit on top of `HEAD`. Its objects go to a folder in the state folder, never to the repository, and it always excludes `.peekumi/`, `.strata/`, and any custom state directory inside the repository. Only read-only Git commands read that folder.
+- `worktree.rs`: Uncommitted changes as a private commit on top of `HEAD`. Its objects go to a folder in the state folder, never to the repository, and it always excludes `.peekumi/` and any custom state directory inside the repository. Only read-only Git commands read that folder.
 - `hash.rs`: The SHA-256 fingerprint for cache keys, parser versions, declaration identities and stored secrets.
 - `adapters/`: The common language interface and its implementations.
 

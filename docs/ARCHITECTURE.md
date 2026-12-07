@@ -4,47 +4,7 @@ Production backend is **Rust**; browser UI is plain **JavaScript, HTML/CSS, and 
 
 ## System overview
 
-```mermaid
-flowchart LR
-  subgraph Clients
-    Phone["Mobile / Desktop PWA\n(frontend/)"]
-    Agent["Coding Agents\n(Claude · Antigravity · Cursor · Codex)"]
-  end
-
-  subgraph Core["Peekumi Rust Binary (backend/)"]
-    HTTP["Axum HTTP Server\nmain.rs · sessions.rs"]
-    Harness["Standalone Harness\nharness.rs (CLI · stdio MCP)"]
-    Worker["Repo Worker\nworker.rs · engine.rs"]
-    Rules["Static Graph & Rules\nrelationships.rs · rules.rs"]
-    Verify["Sandboxed Verifier\nverify.rs · review.rs · crap.rs"]
-    Workflow["Tasks & Sessions\nworkflow.rs · runner.rs · agent_session.rs"]
-  end
-
-  subgraph Storage["Private State (never inside .git)"]
-    Index["SQLite Syntax Cache\nindex.rs"]
-    WT["Private Worktree Objects\nworktree.rs (.peekumi/ excluded)"]
-    Runs["Receipts & Coverage\nverify/runs · verify/coverage"]
-  end
-
-  subgraph Adapters["Read-Only Parsers"]
-    RS["Rust (syn)"]
-    PY["Python AST"]
-    TS["TypeScript AST"]
-  end
-
-  Phone -->|Bearer / Session Cookie| HTTP
-  Agent -->|stdio MCP / CLI| Harness
-  HTTP --> Worker
-  HTTP --> Workflow
-  Harness --> Verify
-  Harness --> Worker
-  Worker --> Adapters
-  Worker --> Index
-  Worker --> WT
-  Worker --> Rules
-  Verify --> WT
-  Verify --> Runs
-```
+![Peekumi system architecture](diagrams/architecture.svg)
 
 ## Runtime components
 
@@ -55,7 +15,7 @@ flowchart LR
 | `adapters/` | `LanguageAdapter` contract: Rust (`syn`), Python (stdlib AST), JS/TS/Svelte (bundled TypeScript compiler) | Explicit file-level fallback on parse/helper failure |
 | `relationships.rs` · `rules.rs` | Static edge resolution, 3 rule forms, internal vs external unresolved split, `.peekumi.json` strict schema | Always evaluates committed `start` config |
 | `process.rs` | Bounded subprocess runner (30s default) + shared `resolve_executable` (bundled sibling → `PATH` → standard dirs) | Explicit paths preserved verbatim |
-| `worktree.rs` | Snapshots uncommitted edits into private `state/worktree-objects` | Always excludes `.peekumi/`, `.strata/`, and custom in-repo state dirs; never modifies `.git` |
+| `worktree.rs` | Snapshots uncommitted edits into private `state/worktree-objects` | Always excludes `.peekumi/` and custom in-repo state dirs; never modifies `.git` |
 | `verify.rs` · `review.rs` · `crap.rs` | Offline Seatbelt/bwrap check runner, `newTests` fail-to-pass, diff secret & dynamic-import scanner, multi-lang CRAP, scoped `reviews` | Fail-closed sandbox; no network in check phase |
 | `harness.rs` | Standalone CLI (`init`, `verify`, `hook`, `rules`, `crap`, `receipt`, `mcp`), mobile receipts, MCP tools & prompts | Zero PWA required |
 | `workflow.rs` · `runner.rs` · `agent_session.rs` | SQLite task/comment store, isolated `peekumi/*` worktrees, live sessions, push notifications | Explicit owner confirmation before merge |

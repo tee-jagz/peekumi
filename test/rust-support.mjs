@@ -20,8 +20,6 @@ export async function startRust(
     repositories = [],
     extraEnv = {},
     isolatePrimary = false,
-    // "STRATA_" starts the server with only the setting names from before the rename.
-    prefix = "PEEKUMI_",
   } = {},
 ) {
   const state =
@@ -50,11 +48,11 @@ export async function startRust(
         PEEKUMI_OPENROUTER_URL: "http://127.0.0.1:9/api/v1",
         PEEKUMI_OPENROUTER_KEY: "",
         ...extraEnv,
-        [prefix + "TOKEN"]: token,
-        [prefix + "PYTHON"]: python,
-        [prefix + "NODE"]: node,
-        ...(codex ? { [prefix + "CODEX"]: codex } : {}),
-        ...(claude ? { [prefix + "CLAUDE"]: claude } : {}),
+        PEEKUMI_TOKEN: token,
+        PEEKUMI_PYTHON: python,
+        PEEKUMI_NODE: node,
+        ...(codex ? { PEEKUMI_CODEX: codex } : {}),
+        ...(claude ? { PEEKUMI_CLAUDE: claude } : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },

@@ -1322,8 +1322,7 @@ fn analyze_relationships(files: &BTreeMap<String, File>) -> (Vec<Value>, Value) 
     let checks = evaluate_rules(&mut values, files, rule_config(files));
     (values, checks)
 }
-/// The rule configuration in `files`: `.peekumi.json`, or `.strata.json` in repositories that
-/// configured rules before the rename. Returns the file name and the file, when it exists.
+/// The rule configuration in `files` (`.peekumi.json`). Returns the file name and the file, when it exists.
 fn rule_config(files: &BTreeMap<String, File>) -> (&'static str, Option<&File>) {
     crate::rules::CONFIG_FILES
         .iter()

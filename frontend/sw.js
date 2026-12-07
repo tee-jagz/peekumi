@@ -46,8 +46,7 @@ self.addEventListener("activate", (event) =>
   event.waitUntil(
     (async () => {
       for (const name of await caches.keys())
-        // Caches from before the rename are cleared too.
-        if (/^(peekumi|strata)-shell-/.test(name) && name !== CACHE)
+        if (/^peekumi-shell-/.test(name) && name !== CACHE)
           await caches.delete(name);
       await self.clients.claim();
     })(),

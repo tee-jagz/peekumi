@@ -81,7 +81,7 @@ fn tool_available(program: &str) -> bool {
     .is_ok()
 }
 
-/// Inspects `.peekumi.json` / `.strata.json` at `commit` to report whether `checks` and `rules`
+/// Inspects `.peekumi.json` at `commit` to report whether `checks` and `rules`
 /// are already configured.
 fn config_presence(repo: &Path, commit: &str) -> (Option<String>, bool, bool) {
     for name in rules::CONFIG_FILES {

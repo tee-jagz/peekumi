@@ -404,7 +404,7 @@ export function summarizeChecks(rollup = []) {
 /** Classifies a repository path that can change what a check proves: `tests`, `ci`, `config`,
  * or `null`. Matches `backend/review.rs::sensitive_kind` so PR and task views agree. */
 export function sensitiveKind(path = "") {
-  if (path === ".peekumi.json" || path === ".strata.json") return "config";
+  if (path === ".peekumi.json") return "config";
   const parts = path.split("/");
   const name = parts.at(-1) || "";
   const folders = parts.slice(0, -1);

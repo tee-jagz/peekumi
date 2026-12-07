@@ -4,13 +4,7 @@
 
 **Review code changes on your phone, and verify coding-agent edits in an offline OS sandbox — with honest receipts.**
 
-```mermaid
-flowchart LR
-  Repo["Git repo + uncommitted edits"] --> Map["Mobile Map & PWA\n(Phone · Tailscale HTTPS)"]
-  Repo --> Harness["Standalone Agent Harness\n(CLI · MCP · Stop hook)"]
-  Harness --> Sandbox["Offline OS Sandbox\nSeatbelt / bwrap"]
-  Sandbox --> Receipt["Mobile-first Receipt\nCHECKS · RULES · SECRETS · CRAP · REVIEWS · BLIND SPOTS"]
-```
+<p align="center"><img src="docs/diagrams/overview.svg" width="900" alt="Peekumi overview: Coding Agent and Phone PWA feed into Offline OS Sandbox to produce a signed Verification Receipt"></p>
 
 <p align="center"><img src="docs/media/peekumi-launch.webp" width="360" alt="Peekumi in 35 seconds: an agent changes code; the phone shows the repository map, compares the agent's commits, opens one function, sends an instruction to the agent, and the agent reports back for review"></p>
 
@@ -41,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/tee-jagz/peekumi/main/install.sh | 
 | **Standalone agent harness** *(no PWA needed)* | `cd /path/to/repo && peekumi init --hook` → commit `.peekumi.json` → `peekumi hook` |
 | **Phone map & PWA** | `peekumi repo add /path/to/repo && peekumi start && peekumi share && peekumi pair` |
 
-> Git is the only required dependency. Prebuilt archives verify SHA-256 checksums and bundle their own Node + TypeScript parser. See [install without the script](docs/SETUP.md#install-without-the-script) or give your agent [skills/peekumi/SKILL.md](skills/peekumi/SKILL.md).
+> Git is the only required dependency. Prebuilt archives verify SHA-256 checksums and bundle their own Node + TypeScript parser. See [manual checksum install](docs/SETUP.md#manual-checksum-install-no-remote-script) or give your agent [skills/peekumi/SKILL.md](skills/peekumi/SKILL.md).
 
 ## Docs
 
@@ -55,8 +49,6 @@ curl -fsSL https://raw.githubusercontent.com/tee-jagz/peekumi/main/install.sh | 
 | [Architecture](docs/ARCHITECTURE.md) & [Development](docs/DEVELOPMENT.md) | Runtime graph, trust boundaries, API, tests, benchmarks |
 | [Extending](docs/EXTENDING.md) & [Contributing](CONTRIBUTING.md) | Adding language adapters, agent providers, tunnel providers |
 | [Security](SECURITY.md) & [Changelog](CHANGELOG.md) | What code goes where, threat boundaries, release history |
-
-*Previously Repo Strata (until Oct 2026); `strata` commands and settings remain compatible ([details](docs/SETUP.md#renamed-from-strata)).*
 
 ## License
 

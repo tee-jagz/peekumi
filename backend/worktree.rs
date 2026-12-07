@@ -112,7 +112,7 @@ pub fn snapshot(repo: &Path, state: &Path) -> Result<Option<(String, Vec<String>
         ],
         vec![],
     )?;
-    // Never snapshot Peekumi's own state directory (`.peekumi/`, `.strata/`, or a custom
+    // Never snapshot Peekumi's own state directory (`.peekumi/` or a custom
     // `--state-dir` located inside `repo`), even if the repository has not added it to `.gitignore`.
     let state_rel: Option<String> = repo
         .canonicalize()
@@ -133,8 +133,6 @@ pub fn snapshot(repo: &Path, state: &Path) -> Result<Option<(String, Vec<String>
     let is_peekumi_state = |path: &str| -> bool {
         path == ".peekumi"
             || path.starts_with(".peekumi/")
-            || path == ".strata"
-            || path.starts_with(".strata/")
             || state_rel
                 .as_deref()
                 .is_some_and(|rel| path == rel || path.starts_with(&format!("{rel}/")))

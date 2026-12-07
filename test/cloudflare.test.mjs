@@ -93,6 +93,16 @@ test("Cloudflare construction and diagnostics do not download or execute", async
 });
 
 test("first exposure verifies, runs only the private binary and cleans up; subsequent opt-in reuses verified cache", async (t) => {
+  const prevPeekumi = process.env.PEEKUMI_TEST_SECRET;
+  const prevStrata = process.env.STRATA_UNRELATED;
+  process.env.PEEKUMI_TEST_SECRET = "secret";
+  process.env.STRATA_UNRELATED = "keep";
+  t.after(() => {
+    if (prevPeekumi === undefined) delete process.env.PEEKUMI_TEST_SECRET;
+    else process.env.PEEKUMI_TEST_SECRET = prevPeekumi;
+    if (prevStrata === undefined) delete process.env.STRATA_UNRELATED;
+    else process.env.STRATA_UNRELATED = prevStrata;
+  });
   const { provider, calls, dependencies, state } = await fixture(t);
   const status = provider.status();
   await provider.expose(4317, status);
@@ -116,9 +126,11 @@ test("first exposure verifies, runs only the private binary and cleans up; subse
   );
   assert.ok(
     !Object.keys(settings.env).some((key) =>
-      /^(TUNNEL_|CLOUDFLARED_|PEEKUMI_|STRATA_)/.test(key),
+      /^(TUNNEL_|CLOUDFLARED_|PEEKUMI_)/.test(key),
     ),
   );
+  assert.equal(settings.env.PEEKUMI_TEST_SECRET, undefined);
+  assert.equal(settings.env.STRATA_UNRELATED, "keep");
   await provider.close();
   assert.equal((await status.done).signal, "SIGTERM");
   assert.throws(() => provider.url(status), /not connected/);

@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-label="Verification pipeline: Git snapshot and committed config feed into an offline OS sandbox running 6 evidence layers, outputting Pass, Fail, or Review receipts">
+  <defs>
+    <linearGradient id="bg-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e9f0f4"/>
+      <stop offset="55%" stop-color="#e8eeed"/>
+      <stop offset="100%" stop-color="#e3f1ec"/>
+    </linearGradient>
+    <radialGradient id="glow-sky" cx="6%" cy="12%" r="55%">
+      <stop offset="0%" stop-color="#a9c8ea" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#a9c8ea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-sand" cx="96%" cy="8%" r="42%">
+      <stop offset="0%" stop-color="#f2cfaa" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#f2cfaa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-mint" cx="85%" cy="94%" r="52%">
+      <stop offset="0%" stop-color="#9edcc8" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#9edcc8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.84"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#102824" flood-opacity="0.10"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#102824" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1.5 L8.5,5 L1,8.5" fill="none" stroke="#087359" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1.5 L8.5,5 L1,8.5" fill="none" stroke="#ac3326" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1.5 L8.5,5 L1,8.5" fill="none" stroke="#8f5400" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .font-ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif; }
+      .font-mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace; }
+      .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; fill: #56635e; }
+      .title { font-size: 15px; font-weight: 700; fill: #13201c; }
+      .sub { font-size: 12px; font-weight: 400; fill: #56635e; }
+      .chip-title { font-size: 12px; font-weight: 600; fill: #13201c; }
+      .chip-sub { font-size: 10.5px; font-weight: 400; fill: #56635e; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="340" rx="22" fill="url(#bg-base)"/>
+  <rect x="0" y="0" width="960" height="340" rx="22" fill="url(#glow-sky)"/>
+  <rect x="0" y="0" width="960" height="340" rx="22" fill="url(#glow-sand)"/>
+  <rect x="0" y="0" width="960" height="340" rx="22" fill="url(#glow-mint)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="338.5" rx="21.5" fill="none" stroke="#cfd9d5" stroke-width="1.5"/>
+
+  <text x="32" y="38" class="font-ui eyebrow">1. LOCKED INPUTS</text>
+  <text x="304" y="38" class="font-ui eyebrow">2. OFFLINE SANDBOX (6 LAYERS)</text>
+  <text x="706" y="38" class="font-ui eyebrow">3. GATE OUTCOME</text>
+
+  <!-- Connectors -->
+  <path d="M 254 114 C 278 114, 276 152, 298 158" fill="none" stroke="#087359" stroke-width="2" stroke-opacity="0.78" marker-end="url(#arrow-teal)"/>
+  <path d="M 254 248 C 278 248, 276 212, 298 206" fill="none" stroke="#087359" stroke-width="2" stroke-opacity="0.78" marker-end="url(#arrow-teal)"/>
+  <path d="M 656 140 C 680 140, 678 100, 700 96" fill="none" stroke="#087359" stroke-width="2" marker-end="url(#arrow-teal)"/>
+  <path d="M 656 182 L 700 182" fill="none" stroke="#ac3326" stroke-width="2" stroke-opacity="0.85" marker-end="url(#arrow-red)"/>
+  <path d="M 656 224 C 680 224, 678 264, 700 268" fill="none" stroke="#8f5400" stroke-width="2" stroke-opacity="0.85" marker-end="url(#arrow-amber)"/>
+
+  <!-- LEFT 1: Snapshot -->
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="56" width="222" height="114" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <rect x="48" y="72" width="84" height="20" rx="10" fill="#dcefe9"/>
+  <text x="90" y="86" text-anchor="middle" class="font-mono" font-size="10" font-weight="700" fill="#087359">git archive</text>
+  <text x="48" y="114" class="font-ui title">Clean Snapshot</text>
+  <text x="48" y="133" class="font-ui sub">Temp dir, no .git metadata</text>
+  <text x="48" y="152" class="font-mono" font-size="10.5" fill="#56635e">base → working-tree</text>
+
+  <!-- LEFT 2: Trusted Config -->
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="190" width="222" height="114" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <rect x="48" y="206" width="108" height="20" rx="10" fill="#fbf0d9"/>
+  <text x="102" y="220" text-anchor="middle" class="font-mono" font-size="10" font-weight="700" fill="#8f5400">Trusted base</text>
+  <text x="48" y="248" class="font-ui title">.peekumi.json</text>
+  <text x="48" y="267" class="font-ui sub">Read from committed start</text>
+  <text x="48" y="286" class="font-mono" font-size="10.5" fill="#56635e">Edits can't weaken gates</text>
+
+  <!-- CENTER: 6-Layer Grid Card -->
+  <g filter="url(#card-shadow)">
+    <rect x="304" y="56" width="352" height="248" rx="18" fill="url(#glass-card)" stroke="#087359" stroke-opacity="0.32" stroke-width="1.5"/>
+  </g>
+  <path d="M 322 56.75 L 638 56.75" stroke="#087359" stroke-width="3.5" stroke-linecap="round"/>
+  <text x="324" y="85" class="font-ui title">Seatbelt (macOS) / Bubblewrap (Linux)</text>
+  <text x="324" y="102" class="font-mono" font-size="10.5" fill="#56635e">No network · No credentials · Temp write only</text>
+
+  <!-- 2x3 Grid of 6 Layers -->
+  <!-- Row 1 -->
+  <rect x="322" y="118" width="154" height="50" rx="10" fill="#f4f8f7" stroke="#dfe7e4"/>
+  <circle cx="337" cy="136" r="4" fill="#087359"/>
+  <text x="348" y="140" class="font-ui chip-title">Tests &amp; linters</text>
+  <text x="334" y="157" class="font-ui chip-sub">Configured checks + layers</text>
+
+  <rect x="484" y="118" width="154" height="50" rx="10" fill="#f4f8f7" stroke="#dfe7e4"/>
+  <circle cx="499" cy="136" r="4" fill="#087359"/>
+  <text x="510" y="140" class="font-ui chip-title">New test proof</text>
+  <text x="496" y="157" class="font-ui chip-sub">Must fail base → pass head</text>
+
+  <!-- Row 2 -->
+  <rect x="322" y="176" width="154" height="50" rx="10" fill="#f4f8f7" stroke="#dfe7e4"/>
+  <circle cx="337" cy="194" r="4" fill="#087359"/>
+  <text x="348" y="198" class="font-ui chip-title">Static rules</text>
+  <text x="334" y="215" class="font-ui chip-sub">Import &amp; call boundaries</text>
+
+  <rect x="484" y="176" width="154" height="50" rx="10" fill="#f4f8f7" stroke="#dfe7e4"/>
+  <circle cx="499" cy="194" r="4" fill="#8f5400"/>
+  <text x="510" y="198" class="font-ui chip-title">CRAP complexity</text>
+  <text x="496" y="215" class="font-ui chip-sub">Python · JS/TS · Rust LCOV</text>
+
+  <!-- Row 3 -->
+  <rect x="322" y="234" width="154" height="50" rx="10" fill="#f4f8f7" stroke="#dfe7e4"/>
+  <circle cx="337" cy="252" r="4" fill="#ac3326"/>
+  <text x="348" y="256" class="font-ui chip-title">Diff review scan</text>
+  <text x="334" y="273" class="font-ui chip-sub">Secrets &amp; dynamic imports</text>
+
+  <rect x="484" y="234" width="154" height="50" rx="10" fill="#f4f8f7" stroke="#dfe7e4"/>
+  <circle cx="499" cy="252" r="4" fill="#56635e"/>
+  <text x="510" y="256" class="font-ui chip-title">Semantic reviews</text>
+  <text x="496" y="273" class="font-ui chip-sub">Scoped rubric + verdict</text>
+
+  <!-- RIGHT: 3 Outcome cards -->
+  <!-- PASS -->
+  <g filter="url(#card-shadow)">
+    <rect x="706" y="56" width="222" height="72" rx="14" fill="#101a18" stroke="#223732"/>
+  </g>
+  <rect x="722" y="70" width="66" height="22" rx="11" fill="#123a2f" stroke="#5be3b4" stroke-opacity="0.45"/>
+  <text x="755" y="85" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#5be3b4">✓ PASS</text>
+  <text x="912" y="85" text-anchor="end" class="font-mono" font-size="10.5" fill="#8ea099">exit 0</text>
+  <text x="722" y="112" class="font-ui" font-size="12" fill="#dce6e2">All checks, rules &amp; reviews clear</text>
+
+  <!-- FAIL -->
+  <g filter="url(#card-shadow)">
+    <rect x="706" y="144" width="222" height="72" rx="14" fill="#101a18" stroke="#3d2220"/>
+  </g>
+  <rect x="722" y="158" width="66" height="22" rx="11" fill="#3a1813" stroke="#ff917c" stroke-opacity="0.45"/>
+  <text x="755" y="173" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#ff917c">✗ FAIL</text>
+  <text x="912" y="173" text-anchor="end" class="font-mono" font-size="10.5" fill="#8ea099">exit 1</text>
+  <text x="722" y="200" class="font-ui" font-size="12" fill="#dce6e2">Fix root cause &amp; re-verify</text>
+
+  <!-- REVIEW / BLOCKED -->
+  <g filter="url(#card-shadow)">
+    <rect x="706" y="232" width="222" height="72" rx="14" fill="#101a18" stroke="#3d3017"/>
+  </g>
+  <rect x="722" y="246" width="84" height="22" rx="11" fill="#33270d" stroke="#f5c25c" stroke-opacity="0.45"/>
+  <text x="764" y="261" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#f5c25c">! REVIEW</text>
+  <text x="912" y="261" text-anchor="end" class="font-mono" font-size="10.5" fill="#8ea099">exit 1 / 2</text>
+  <text x="722" y="288" class="font-ui" font-size="12" fill="#dce6e2">Pending review or degraded</text>
+</svg>

@@ -7,20 +7,20 @@
 # verifies the archive, installs it to PEEKUMI_PREFIX and links `peekumi` into PEEKUMI_BIN.
 # Re-running upgrades in place; the previous installation is kept as one backup.
 #
-# Environment (each also accepts its STRATA_ name from before the rename):
+# Environment:
 #   PEEKUMI_VERSION  release tag to install, such as v0.2.0 (default: the latest release)
 #   PEEKUMI_REPO     GitHub repository (default: tee-jagz/peekumi)
 #   PEEKUMI_PREFIX   installation directory (default: ~/.local/lib/peekumi)
-#   PEEKUMI_BIN      directory for the `peekumi` and `strata` links (default: ~/.local/bin)
+#   PEEKUMI_BIN      directory for the `peekumi` link (default: ~/.local/bin)
 #   PEEKUMI_ARCHIVE  install this local archive instead of downloading; its .sha256 must sit beside it
 #   GITHUB_TOKEN     token for downloads while the repository is private
 set -eu
 
-repo=${PEEKUMI_REPO:-${STRATA_REPO:-tee-jagz/peekumi}}
-prefix=${PEEKUMI_PREFIX:-${STRATA_PREFIX:-$HOME/.local/lib/peekumi}}
-bindir=${PEEKUMI_BIN:-${STRATA_BIN:-$HOME/.local/bin}}
-version=${PEEKUMI_VERSION:-${STRATA_VERSION:-}}
-local_archive=${PEEKUMI_ARCHIVE:-${STRATA_ARCHIVE:-}}
+repo=${PEEKUMI_REPO:-tee-jagz/peekumi}
+prefix=${PEEKUMI_PREFIX:-$HOME/.local/lib/peekumi}
+bindir=${PEEKUMI_BIN:-$HOME/.local/bin}
+version=${PEEKUMI_VERSION:-}
+local_archive=${PEEKUMI_ARCHIVE:-}
 
 fail() {
   echo "peekumi install: $*" >&2
@@ -113,9 +113,7 @@ PEEKUMI_INSTALLER=1 "$bundle/bin/peekumi" upgrade "$prefix"
 
 mkdir -p "$bindir"
 ln -sf "$prefix/bin/peekumi" "$bindir/peekumi"
-# The command's name before the rename keeps working.
-ln -sf "$prefix/bin/peekumi" "$bindir/strata"
-echo "Linked $bindir/peekumi (and strata)"
+echo "Linked $bindir/peekumi"
 case ":$PATH:" in
   *":$bindir:"*) ;;
   *) echo "Add $bindir to your PATH, for example: export PATH=\"$bindir:\$PATH\"" ;;

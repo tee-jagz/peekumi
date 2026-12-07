@@ -137,8 +137,6 @@ fn execute(store: &impl RunStore, id: &str, token: &str) -> Result<()> {
             .current_dir(&worktree)
             .env("PEEKUMI_REPORT_TOKEN", token)
             .env_remove("PEEKUMI_TOKEN")
-            .env_remove("STRATA_TOKEN")
-            .env_remove("STRATA_REPORT_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -444,8 +442,6 @@ fn session_turn<S: RunStore>(store: &S, id: &str) -> Result<bool> {
             .current_dir(&worktree)
             .env("PEEKUMI_REPORT_TOKEN", &token)
             .env_remove("PEEKUMI_TOKEN")
-            .env_remove("STRATA_TOKEN")
-            .env_remove("STRATA_REPORT_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -343,48 +343,6 @@ test("workflow migration retains comments and refuses newer schemas", async (t) 
   db.close();
 });
 
-test("settings and sessions from before the rename keep working", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "peekumi-former-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const dir = await repo(root, "one");
-  // Only STRATA_* names are set: the server adopts them for its PEEKUMI_* settings.
-  const server = await startRust(dir, {
-    base: "HEAD",
-    prefix: "STRATA_",
-    token: "former-token",
-  });
-  t.after(() => server.close());
-  const authorized = await fetch(server.url + "/api/repo", {
-    headers: { Authorization: "Bearer former-token" },
-  });
-  assert.equal(authorized.status, 200, "STRATA_TOKEN still authenticates");
-  const paired = await fetch(server.url + "/api/session", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: "former-token" }),
-  });
-  const [cookie] = paired.headers.get("set-cookie").split(";");
-  assert.match(cookie, /^peekumi_session_[0-9a-f]+=/);
-  const former = cookie.replace(/^peekumi_session_/, "strata_session_");
-  const signedIn = await fetch(server.url + "/api/repo", {
-    headers: { Cookie: former },
-  });
-  assert.equal(
-    signedIn.status,
-    200,
-    "A cookie saved before the rename still signs in",
-  );
-  // A stale former cookie sent first must not shadow the fresh one.
-  const both = await fetch(server.url + "/api/repo", {
-    headers: { Cookie: former.replace(/=.*/, "=stale") + "; " + cookie },
-  });
-  assert.equal(
-    both.status,
-    200,
-    "The current cookie wins over a stale former one",
-  );
-});
-
 test("moving the state folder keeps devices signed in", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "peekumi-move-"));
   t.after(() => rm(root, { recursive: true, force: true }));

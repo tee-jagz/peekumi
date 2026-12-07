@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Peekumi overview: Coding Agent and Phone PWA feed into Offline OS Sandbox to produce a signed Verification Receipt">
+  <defs>
+    <linearGradient id="bg-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e9f0f4"/>
+      <stop offset="55%" stop-color="#e8eeed"/>
+      <stop offset="100%" stop-color="#e3f1ec"/>
+    </linearGradient>
+    <radialGradient id="glow-sky" cx="8%" cy="10%" r="55%">
+      <stop offset="0%" stop-color="#a9c8ea" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#a9c8ea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-sand" cx="95%" cy="6%" r="42%">
+      <stop offset="0%" stop-color="#f2cfaa" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#f2cfaa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-mint" cx="85%" cy="95%" r="55%">
+      <stop offset="0%" stop-color="#9edcc8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#9edcc8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.84"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#102824" flood-opacity="0.10"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#102824" flood-opacity="0.06"/>
+    </filter>
+    <filter id="dark-shadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#071512" flood-opacity="0.22"/>
+    </filter>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1.5 L8.5,5 L1,8.5" fill="none" stroke="#087359" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .font-ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif; }
+      .font-mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace; }
+      .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; fill: #56635e; }
+      .title { font-size: 15.5px; font-weight: 700; fill: #13201c; }
+      .sub { font-size: 12.5px; font-weight: 400; fill: #56635e; }
+      .pill-text { font-size: 11px; font-weight: 600; fill: #087359; }
+      .row-title { font-size: 12.5px; font-weight: 600; fill: #13201c; }
+      .row-sub { font-size: 11px; font-weight: 400; fill: #56635e; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="360" rx="22" fill="url(#bg-base)"/>
+  <rect x="0" y="0" width="960" height="360" rx="22" fill="url(#glow-sky)"/>
+  <rect x="0" y="0" width="960" height="360" rx="22" fill="url(#glow-sand)"/>
+  <rect x="0" y="0" width="960" height="360" rx="22" fill="url(#glow-mint)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="358.5" rx="21.5" fill="none" stroke="#cfd9d5" stroke-width="1.5"/>
+
+  <text x="32" y="38" class="font-ui eyebrow">1. WORK ANYWHERE</text>
+  <text x="324" y="38" class="font-ui eyebrow">2. VERIFY IN ISOLATION</text>
+  <text x="676" y="38" class="font-ui eyebrow">3. PROOF RECEIPT</text>
+
+  <path d="M 268 118 C 296 118, 294 160, 318 168" fill="none" stroke="#087359" stroke-width="2" stroke-opacity="0.78" marker-end="url(#arrow-teal)"/>
+  <path d="M 268 264 C 296 264, 294 222, 318 214" fill="none" stroke="#087359" stroke-width="2" stroke-opacity="0.78" marker-end="url(#arrow-teal)"/>
+  <path d="M 622 190 L 668 190" fill="none" stroke="#087359" stroke-width="2.2" marker-end="url(#arrow-teal)"/>
+
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="56" width="236" height="122" rx="16" fill="url(#glass-card)" stroke="#ffffff" stroke-width="1.5"/>
+    <rect x="32.5" y="56.5" width="235" height="121" rx="15.5" fill="none" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <rect x="50" y="72" width="108" height="22" rx="11" fill="#dcefe9"/>
+  <text x="104" y="87" text-anchor="middle" class="font-ui pill-text">No PWA needed</text>
+  <text x="50" y="120" class="font-ui title">Coding Agent</text>
+  <text x="50" y="140" class="font-ui sub">Antigravity · Claude · Cursor</text>
+  <text x="50" y="161" class="font-mono" font-size="11" fill="#087359">MCP · Stop hook · CLI</text>
+
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="204" width="236" height="122" rx="16" fill="url(#glass-card)" stroke="#ffffff" stroke-width="1.5"/>
+    <rect x="32.5" y="204.5" width="235" height="121" rx="15.5" fill="none" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <rect x="50" y="220" width="120" height="22" rx="11" fill="#e6eef7"/>
+  <text x="110" y="235" text-anchor="middle" class="font-ui" font-size="11" font-weight="600" fill="#235382">Private Tailscale</text>
+  <text x="50" y="268" class="font-ui title">Phone &amp; Web Map</text>
+  <text x="50" y="288" class="font-ui sub">Diffs · Rules · Ask · Sessions</text>
+  <text x="50" y="309" class="font-mono" font-size="11" fill="#56635e">Read-only checkout</text>
+
+  <g filter="url(#card-shadow)">
+    <rect x="324" y="56" width="298" height="270" rx="18" fill="url(#glass-card)" stroke="#087359" stroke-opacity="0.32" stroke-width="1.5"/>
+  </g>
+  <path d="M 342 56.75 L 604 56.75" stroke="#087359" stroke-width="3.5" stroke-linecap="round"/>
+  <text x="344" y="86" class="font-ui title">Offline OS Sandbox</text>
+  <text x="344" y="104" class="font-mono" font-size="11" fill="#56635e">Seatbelt / bwrap · git archive</text>
+
+  <rect x="342" y="120" width="262" height="44" rx="10" fill="#f4f8f7" stroke="#dfe7e4" stroke-width="1"/>
+  <circle cx="360" cy="142" r="5" fill="#087359"/>
+  <text x="374" y="139" class="font-ui row-title">Tests, linters &amp; new tests</text>
+  <text x="374" y="155" class="font-ui row-sub">Offline checks · fail → pass proof</text>
+
+  <rect x="342" y="170" width="262" height="44" rx="10" fill="#f4f8f7" stroke="#dfe7e4" stroke-width="1"/>
+  <circle cx="360" cy="192" r="5" fill="#087359"/>
+  <text x="374" y="189" class="font-ui row-title">Architecture rules</text>
+  <text x="374" y="205" class="font-ui row-sub">JS/TS, Python &amp; Rust boundaries</text>
+
+  <rect x="342" y="220" width="262" height="44" rx="10" fill="#f4f8f7" stroke="#dfe7e4" stroke-width="1"/>
+  <circle cx="360" cy="242" r="5" fill="#8f5400"/>
+  <text x="374" y="239" class="font-ui row-title">CRAP risk &amp; secret scan</text>
+  <text x="374" y="255" class="font-ui row-sub">Coverage risk + diff token scan</text>
+
+  <rect x="342" y="270" width="262" height="44" rx="10" fill="#f4f8f7" stroke="#dfe7e4" stroke-width="1"/>
+  <circle cx="360" cy="292" r="5" fill="#56635e"/>
+  <text x="374" y="289" class="font-ui row-title">Scoped semantic reviews</text>
+  <text x="374" y="305" class="font-ui row-sub">Optional rubric gate on matching paths</text>
+
+  <g filter="url(#dark-shadow)">
+    <rect x="676" y="56" width="252" height="270" rx="18" fill="#101a18" stroke="#253632" stroke-width="1.2"/>
+  </g>
+  <text x="696" y="86" class="font-mono" font-size="12.5" font-weight="700" fill="#ebf2ef">PEEKUMI</text>
+  <rect x="842" y="69" width="66" height="22" rx="11" fill="#123a2f" stroke="#5be3b4" stroke-opacity="0.45"/>
+  <text x="875" y="84" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#5be3b4">✓ PASS</text>
+
+  <rect x="696" y="103" width="106" height="7" rx="3.5" fill="#1e2d29"/>
+  <rect x="696" y="103" width="106" height="7" rx="3.5" fill="#5be3b4"/>
+  <text x="908" y="110" text-anchor="end" class="font-mono" font-size="10.5" fill="#a2afaa">6/6 · 0 breaks</text>
+
+  <line x1="696" y1="126" x2="908" y2="126" stroke="#22312d" stroke-width="1"/>
+
+  <text x="696" y="145" class="font-mono" font-size="9.5" font-weight="700" letter-spacing="0.08em" fill="#6f807a">CHECKS</text>
+  <text x="696" y="165" class="font-mono" font-size="11.5" fill="#5be3b4">✓</text>
+  <text x="711" y="165" class="font-mono" font-size="11.5" fill="#dce6e2">Tests &amp; lint</text>
+  <text x="908" y="165" text-anchor="end" class="font-mono" font-size="11" fill="#8ea099">118 passed</text>
+
+  <text x="696" y="186" class="font-mono" font-size="11.5" fill="#5be3b4">✓</text>
+  <text x="711" y="186" class="font-mono" font-size="11.5" fill="#dce6e2">test_auth.py</text>
+  <text x="908" y="186" text-anchor="end" class="font-mono" font-size="11" fill="#5be3b4">fail→pass</text>
+
+  <line x1="696" y1="204" x2="908" y2="204" stroke="#22312d" stroke-width="1"/>
+
+  <text x="696" y="223" class="font-mono" font-size="9.5" font-weight="700" letter-spacing="0.08em" fill="#6f807a">RULES &amp; RISK</text>
+  <text x="696" y="243" class="font-mono" font-size="11.5" fill="#5be3b4">✓</text>
+  <text x="711" y="243" class="font-mono" font-size="11.5" fill="#dce6e2">24 rules · 0 breaks</text>
+  <text x="696" y="264" class="font-mono" font-size="11.5" fill="#5be3b4">✓</text>
+  <text x="711" y="264" class="font-mono" font-size="11.5" fill="#dce6e2">0 secrets · CRAP &lt; 30</text>
+
+  <rect x="696" y="283" width="212" height="28" rx="8" fill="#172421"/>
+  <text x="802" y="301" text-anchor="middle" class="font-mono" font-size="10.5" fill="#96aba4">receipt: vaae48239983e57</text>
+</svg>

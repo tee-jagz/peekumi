@@ -9,21 +9,7 @@ Install Peekumi once to get both the **standalone verification harness** (CLI, h
 
 ## Onboarding flow
 
-```mermaid
-flowchart LR
-  Inst["install.sh or upgrade"] --> Bin["~/.local/bin/peekumi"]
-  Inst --> Skills["Global skills (~/.agents + ~/.claude)"]
-  Inst --> MCP["Antigravity MCP (~/.gemini/config/mcp_config.json)"]
-
-  Bin --> ModeA["Standalone harness (no PWA)"]
-  ModeA --> Init["peekumi init [--hook] [--cursor]"]
-  Init --> Hook["peekumi hook . / MCP verify_all"]
-
-  Bin --> ModeB["Mobile PWA + Phone Review"]
-  ModeB --> Start["peekumi (or repo add + start)"]
-  Start --> Share["peekumi share (private Tailscale)"]
-  Share --> Pair["peekumi pair -> Add to Home Screen"]
-```
+![Peekumi setup paths](diagrams/setup-paths.svg)
 
 ---
 
@@ -174,20 +160,6 @@ peekumi devices revoke <id>    # revoke one device token
 
 - Fetches into `refs/peekumi/pr/<number>/...` without changing your checkout or local branches.
 - `gh` manages GitHub credentials (Peekumi never stores them). Local comments stay local, and opening a PR never silently retargets agent dispatch.
-
----
-
-## Compatibility from Repo Strata
-
-Peekumi was named **Repo Strata** until October 2026. Existing setups continue working without manual migration:
-
-| Legacy Strata item | Peekumi behavior |
-| --- | --- |
-| `strata` CLI | Symlinked alias for `peekumi` |
-| `STRATA_*` env vars | Fallback whenever the matching `PEEKUMI_*` var is unset |
-| `~/.local/share/strata` | Used in place, then moved to `~/.local/share/peekumi` on next cold `peekumi start` (custom `PEEKUMI_HOME`/`STRATA_HOME` paths are never moved) |
-| Legacy background service | Replaced automatically on `start` or `stop` |
-| `.strata.json` | Still read automatically (`.peekumi.json` takes precedence if both exist) |
 
 ---
 

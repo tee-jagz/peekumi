@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" role="img" aria-label="Three dependency rule shapes in Peekumi: from+to blocks specific edges, from+only allows only listed targets, and layers enforces top-down dependencies">
+  <defs>
+    <linearGradient id="bg-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e9f0f4"/>
+      <stop offset="55%" stop-color="#e8eeed"/>
+      <stop offset="100%" stop-color="#e3f1ec"/>
+    </linearGradient>
+    <radialGradient id="glow-sky" cx="8%" cy="10%" r="55%">
+      <stop offset="0%" stop-color="#a9c8ea" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#a9c8ea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-sand" cx="95%" cy="6%" r="42%">
+      <stop offset="0%" stop-color="#f2cfaa" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#f2cfaa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-mint" cx="85%" cy="95%" r="55%">
+      <stop offset="0%" stop-color="#9edcc8" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#9edcc8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.85"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#102824" flood-opacity="0.10"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#102824" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1.5 L8.5,5 L1,8.5" fill="none" stroke="#087359" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1,1.5 L8.5,5 L1,8.5" fill="none" stroke="#ac3326" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .font-ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif; }
+      .font-mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace; }
+      .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; fill: #56635e; }
+      .title { font-size: 15px; font-weight: 700; fill: #13201c; }
+      .sub { font-size: 11.5px; font-weight: 400; fill: #56635e; }
+      .node-txt { font-size: 11.5px; font-weight: 600; fill: #13201c; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="330" rx="22" fill="url(#bg-base)"/>
+  <rect x="0" y="0" width="960" height="330" rx="22" fill="url(#glow-sky)"/>
+  <rect x="0" y="0" width="960" height="330" rx="22" fill="url(#glow-sand)"/>
+  <rect x="0" y="0" width="960" height="330" rx="22" fill="url(#glow-mint)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="328.5" rx="21.5" fill="none" stroke="#cfd9d5" stroke-width="1.5"/>
+
+  <text x="32" y="38" class="font-ui eyebrow">THREE WAYS TO DEFINE STATIC BOUNDARY RULES (.peekumi.json)</text>
+
+  <!-- CARD 1: from + to -->
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="56" width="284" height="242" rx="18" fill="url(#glass-card)" stroke="#d5dfdc"/>
+  </g>
+  <rect x="50" y="74" width="84" height="22" rx="11" fill="#fbeae7"/>
+  <text x="92" y="89" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#ac3326">from + to</text>
+  <text x="50" y="118" class="font-ui title">Block a dependency</text>
+  <text x="50" y="136" class="font-ui sub">Forbid one folder from importing another</text>
+
+  <rect x="64" y="156" width="220" height="36" rx="10" fill="#f4f8f7" stroke="#cfd9d5"/>
+  <text x="174" y="179" text-anchor="middle" class="font-mono node-txt">frontend/**</text>
+
+  <line x1="174" y1="192" x2="174" y2="236" stroke="#ac3326" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-bad)"/>
+  <rect x="134" y="204" width="80" height="20" rx="10" fill="#fbeae7" stroke="#ac3326" stroke-opacity="0.3"/>
+  <text x="174" y="218" text-anchor="middle" class="font-mono" font-size="10" font-weight="700" fill="#ac3326">✗ blocked</text>
+
+  <rect x="64" y="242" width="220" height="36" rx="10" fill="#f4f8f7" stroke="#cfd9d5"/>
+  <text x="174" y="265" text-anchor="middle" class="font-mono node-txt">backend/**</text>
+
+  <!-- CARD 2: from + only -->
+  <g filter="url(#card-shadow)">
+    <rect x="338" y="56" width="284" height="242" rx="18" fill="url(#glass-card)" stroke="#d5dfdc"/>
+  </g>
+  <rect x="356" y="74" width="96" height="22" rx="11" fill="#dcefe9"/>
+  <text x="404" y="89" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#087359">from + only</text>
+  <text x="356" y="118" class="font-ui title">Strict allowlist</text>
+  <text x="356" y="136" class="font-ui sub">Isolate a module (empty list = 0 imports)</text>
+
+  <rect x="370" y="156" width="220" height="36" rx="10" fill="#f4f8f7" stroke="#cfd9d5"/>
+  <text x="480" y="179" text-anchor="middle" class="font-mono node-txt">domain/**</text>
+
+  <!-- Left branch: allowed -->
+  <path d="M 435 192 C 425 212, 412 220, 412 238" fill="none" stroke="#087359" stroke-width="2" marker-end="url(#arrow-ok)"/>
+  <rect x="360" y="242" width="110" height="36" rx="10" fill="#e3f3ee" stroke="#087359" stroke-opacity="0.35"/>
+  <text x="415" y="265" text-anchor="middle" class="font-mono" font-size="11" font-weight="600" fill="#087359">✓ types/**</text>
+
+  <!-- Right branch: blocked -->
+  <path d="M 525 192 C 535 212, 548 220, 548 238" fill="none" stroke="#ac3326" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-bad)"/>
+  <rect x="490" y="242" width="110" height="36" rx="10" fill="#fbeae7" stroke="#ac3326" stroke-opacity="0.35"/>
+  <text x="545" y="265" text-anchor="middle" class="font-mono" font-size="11" font-weight="600" fill="#ac3326">✗ anything</text>
+
+  <!-- CARD 3: layers -->
+  <g filter="url(#card-shadow)">
+    <rect x="644" y="56" width="284" height="242" rx="18" fill="url(#glass-card)" stroke="#d5dfdc"/>
+  </g>
+  <rect x="662" y="74" width="68" height="22" rx="11" fill="#e6eef7"/>
+  <text x="696" y="89" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#235382">layers</text>
+  <text x="662" y="118" class="font-ui title">Top-down stack</text>
+  <text x="662" y="136" class="font-ui sub">Dependencies may only point downward</text>
+
+  <!-- 3 stacked layer boxes -->
+  <rect x="666" y="152" width="166" height="32" rx="9" fill="#f4f8f7" stroke="#cfd9d5"/>
+  <text x="749" y="172" text-anchor="middle" class="font-mono node-txt">routes/**</text>
+
+  <line x1="749" y1="184" x2="749" y2="198" stroke="#087359" stroke-width="2" marker-end="url(#arrow-ok)"/>
+
+  <rect x="666" y="200" width="166" height="32" rx="9" fill="#f4f8f7" stroke="#cfd9d5"/>
+  <text x="749" y="220" text-anchor="middle" class="font-mono node-txt">services/**</text>
+
+  <line x1="749" y1="232" x2="749" y2="246" stroke="#087359" stroke-width="2" marker-end="url(#arrow-ok)"/>
+
+  <rect x="666" y="248" width="166" height="32" rx="9" fill="#f4f8f7" stroke="#cfd9d5"/>
+  <text x="749" y="268" text-anchor="middle" class="font-mono node-txt">db/**</text>
+
+  <!-- Upward blocked arc on right side -->
+  <path d="M 832 264 C 874 264, 874 168, 838 168" fill="none" stroke="#ac3326" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-bad)"/>
+  <rect x="844" y="205" width="72" height="22" rx="11" fill="#fbeae7" stroke="#ac3326" stroke-opacity="0.35"/>
+  <text x="880" y="220" text-anchor="middle" class="font-mono" font-size="10" font-weight="700" fill="#ac3326">✗ upward</text>
+</svg>
