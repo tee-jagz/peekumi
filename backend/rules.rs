@@ -69,7 +69,7 @@ pub struct CheckSpec {
     pub coverage: Option<String>,
     pub env: BTreeMap<String, String>,
 }
-/// One scoped semantic agent review layer (probabilistic judgment, separate from sandbox checks).
+/// One scoped semantic agent review / verification layer (separate from deterministic checks).
 #[derive(Clone, Debug)]
 pub struct ReviewSpec {
     pub id: String,
@@ -77,6 +77,7 @@ pub struct ReviewSpec {
     pub prompt: String,
     pub paths: Vec<String>,
     pub mode: String,
+    pub probe: bool,
 }
 /// Validates a relative path inside the archived repository copy (no leading `/`, no `..`, no NUL).
 fn relative_path(raw: &str, field: &str) -> Result<String> {
@@ -433,7 +434,7 @@ pub fn parse_reviews(value: &Value) -> Result<Vec<ReviewSpec>> {
             .context("Each review layer must be an object")?;
         ensure!(
             obj.keys()
-                .all(|k| ["id", "name", "prompt", "paths", "mode"].contains(&k.as_str())),
+                .all(|k| ["id", "name", "prompt", "paths", "mode", "probe"].contains(&k.as_str())),
             "Unknown review layer field"
         );
         let id = item["id"]
@@ -465,12 +466,18 @@ pub fn parse_reviews(value: &Value) -> Result<Vec<ReviewSpec>> {
             Some("blocking") => "blocking".to_string(),
             _ => bail!("Review layer {id} mode must be advisory or blocking"),
         };
+        let probe = match item["probe"].as_bool() {
+            Some(b) => b,
+            None if item["probe"].is_null() => false,
+            _ => bail!("Review layer {id} probe must be a boolean"),
+        };
         out.push(ReviewSpec {
             id,
             name,
             prompt,
             paths,
             mode,
+            probe,
         });
     }
     Ok(out)

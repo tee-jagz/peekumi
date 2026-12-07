@@ -87,6 +87,10 @@ pub struct Harness {
     /// When set (`peekumi mcp --read-only-start S --read-only-head H`), locks the MCP server
     /// strictly to read-only `graph_lookup` on `(start, head)` in `self.repo`.
     pub lookup_scope: Option<(String, String)>,
+    /// When true alongside `lookup_scope` (`--allow-probe`), also exposes `run_sandbox_probe`
+    /// with a hard per-session budget of 4 offline sandbox runs.
+    pub probe_enabled: bool,
+    pub probe_budget: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Harness {
@@ -104,6 +108,8 @@ impl Harness {
             python: default_python(),
             node: default_node(),
             lookup_scope: None,
+            probe_enabled: false,
+            probe_budget: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
     }
 
@@ -414,6 +420,9 @@ impl Harness {
         }
         if let Some(mode) = args["mode"].as_str().filter(|s| !s.is_empty()) {
             item["mode"] = json!(mode);
+        }
+        if let Some(probe) = args["probe"].as_bool() {
+            item["probe"] = json!(probe);
         }
         let parsed = rules::parse_reviews(&json!([item.clone()]))?;
         let spec = &parsed[0];
@@ -1906,6 +1915,19 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                     for wrapped in wrap_text(msg, 32, 4) {
                         lines.push(format!("    {wrapped}"));
                     }
+                    if let Some(probe) = f["probe"].as_object()
+                        && let Some(cmd) = probe.get("command").and_then(Value::as_str)
+                    {
+                        let ex = probe
+                            .get("exitCode")
+                            .and_then(Value::as_i64)
+                            .map(|c| format!("exit {c}"))
+                            .unwrap_or_else(|| "probe".to_string());
+                        lines.push(format!(
+                            "    proof: {}",
+                            truncate_chars(&format!("{ex} · {cmd}"), 25)
+                        ));
+                    }
                 }
             }
         }
@@ -2250,6 +2272,7 @@ pub fn mcp_tools() -> Value {
                     "prompt": {"type": "string", "description": "What an independent read-only reviewer should check on matching changed files."},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional path globs that trigger this review layer."},
                     "mode": {"type": "string", "enum": ["advisory", "blocking"], "description": "advisory (default) or blocking."},
+                    "probe": {"type": "boolean", "description": "When true, lets the independent verifier execute throwaway repro probes inside Peekumi's offline OS sandbox (max 4 probes)."},
                     "reason": {"type": "string"}
                 },
                 "required": ["id", "prompt"],
@@ -2445,6 +2468,8 @@ impl Harness {
             python: self.python.clone(),
             node: self.node.clone(),
             lookup_scope: None,
+            probe_enabled: false,
+            probe_budget: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
     }
     /// Renders one live MCP prompt (`audit-architecture`, `setup-verification`, or `add-check-layer`)
@@ -2574,13 +2599,42 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => {
             let tools = if harness.lookup_scope.is_some() {
-                let only: Vec<Value> = mcp_tools()
+                let mut only: Vec<Value> = mcp_tools()
                     .as_array()
                     .cloned()
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|t| t["name"] == "graph_lookup")
                     .collect();
+                if harness.probe_enabled {
+                    only.push(json!({
+                        "name": "run_sandbox_probe",
+                        "description": "Execute a throwaway verification command or script inside Peekumi's offline OS sandbox (Seatbelt/bwrap) against the archived head snapshot. No network, no .git, no host checkout writes, read-only cache, max 4 probes per review, 60s max timeout.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "command": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "description": "Argv array to execute (use `{script}` placeholder when supplying `script`)."
+                                },
+                                "script": {
+                                    "type": "string",
+                                    "description": "Optional throwaway script written to sandbox $TMPDIR/probe_script (<= 32 KiB)."
+                                },
+                                "timeout_seconds": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 60
+                                }
+                            },
+                            "required": ["command"],
+                            "additionalProperties": false
+                        }
+                    }));
+                }
                 Value::Array(only)
             } else {
                 mcp_tools()
@@ -2618,19 +2672,57 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
             let empty = json!({});
             let args = if args.is_object() { args } else { &empty };
             let outcome = if let Some((ref pinned_start, ref pinned_head)) = harness.lookup_scope {
-                if name != "graph_lookup" {
-                    Err(anyhow::anyhow!(
-                        "Tool \"{name}\" is disabled in read-only lookup mode"
-                    ))
-                } else {
-                    let mut scoped = args.clone();
-                    if let Some(obj) = scoped.as_object_mut() {
-                        obj.remove("repo");
-                        obj.insert("start".into(), json!(pinned_start));
-                        obj.insert("head".into(), json!(pinned_head));
-                        obj.insert("working_tree".into(), json!(false));
+                match name {
+                    "graph_lookup" => {
+                        let mut scoped = args.clone();
+                        if let Some(obj) = scoped.as_object_mut() {
+                            obj.remove("repo");
+                            obj.insert("start".into(), json!(pinned_start));
+                            obj.insert("head".into(), json!(pinned_head));
+                            obj.insert("working_tree".into(), json!(false));
+                        }
+                        harness.graph_lookup(&scoped)
                     }
-                    harness.graph_lookup(&scoped)
+                    "run_sandbox_probe" if harness.probe_enabled => {
+                        const MAX_PROBES_PER_REVIEW: usize = 4;
+                        let used = harness
+                            .probe_budget
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if used >= MAX_PROBES_PER_REVIEW {
+                            Err(anyhow::anyhow!(
+                                "Sandbox probe budget exceeded (max {MAX_PROBES_PER_REVIEW} probes per review)"
+                            ))
+                        } else {
+                            args["command"]
+                                .as_array()
+                                .context("run_sandbox_probe requires a non-empty command array")
+                                .and_then(|arr| {
+                                    arr.iter()
+                                        .map(|v| {
+                                            v.as_str()
+                                                .map(String::from)
+                                                .context("Each command argument must be a string")
+                                        })
+                                        .collect::<Result<Vec<String>>>()
+                                })
+                                .and_then(|command| {
+                                    let script = args["script"].as_str();
+                                    let timeout = args["timeout_seconds"].as_u64().unwrap_or(30);
+                                    verify::run_probe_in_sandbox(
+                                        &harness.repo,
+                                        &harness.state,
+                                        pinned_start,
+                                        pinned_head,
+                                        &command,
+                                        script,
+                                        timeout,
+                                    )
+                                })
+                        }
+                    }
+                    _ => Err(anyhow::anyhow!(
+                        "Tool \"{name}\" is disabled in read-only lookup mode"
+                    )),
                 }
             } else {
                 harness.for_args(args).and_then(|target| match name {
@@ -2742,6 +2834,9 @@ struct McpCli {
     /// Pin MCP server strictly to read-only `graph_lookup` on `start..head` (internal reviewer mode).
     #[arg(long, hide = true)]
     read_only_head: Option<String>,
+    /// Also expose `run_sandbox_probe` (offline Seatbelt/bwrap, max 4 probes) in read-only mode.
+    #[arg(long, hide = true)]
+    allow_probe: bool,
 }
 
 #[derive(Parser, Debug)]
@@ -2960,6 +3055,7 @@ pub fn mcp_cli(args: Vec<String>) -> ! {
     let code = match Harness::open(&opts.directory, &opts.state_dir).and_then(|mut h| {
         if let (Some(s), Some(e)) = (opts.read_only_start, opts.read_only_head) {
             h.lookup_scope = Some((s, e));
+            h.probe_enabled = opts.allow_probe;
         }
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();
@@ -3607,5 +3703,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 0);
+
+        // Probe disabled by default in read-only mode
+        let blocked_probe = handle_mcp_request(
+            &h,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "run_sandbox_probe", "arguments": { "command": ["true"] } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(blocked_probe["result"]["isError"], true);
+
+        // When probe_enabled is true, tools/list exposes both graph_lookup and run_sandbox_probe,
+        // and the 5th probe is rejected by the hard budget cap.
+        h.probe_enabled = true;
+        let list_probe = handle_mcp_request(
+            &h,
+            &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}}),
+        )
+        .unwrap();
+        let probe_names: Vec<&str> = list_probe["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(probe_names, vec!["graph_lookup", "run_sandbox_probe"]);
+
+        h.probe_budget.store(4, std::sync::atomic::Ordering::SeqCst);
+        let over_budget = handle_mcp_request(
+            &h,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": { "name": "run_sandbox_probe", "arguments": { "command": ["true"] } }
+            }),
+        )
+        .unwrap();
+        assert_eq!(over_budget["result"]["isError"], true);
+        assert!(
+            over_budget["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("budget exceeded")
+        );
     }
 }

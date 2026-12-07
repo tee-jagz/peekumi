@@ -897,3 +897,90 @@ printf '%s\n' '{"is_error":false,"result":"{\\"verdict\\":\\"fail\\",\\"summary\
   assert.equal(responses[0].result.isError, true);
   assert.match(responses[0].result.content[0].text, /checks\.items/);
 });
+
+test("run_sandbox_probe executes throwaway probes inside the offline OS sandbox and enforces the 4-probe budget", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-probe-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await git(dir, "init", "-b", "main");
+  await writeFile(
+    path.join(dir, "auth.py"),
+    "def allow(tenant, owner):\n    return True  # bug: ignores tenant\n",
+  );
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-qm", "Initial");
+  const head = await git(dir, "rev-parse", "HEAD");
+
+  const proc = spawn(
+    RUST_BINARY,
+    [
+      "mcp",
+      dir,
+      "--state-dir",
+      path.join(dir, ".peekumi"),
+      "--read-only-start",
+      head,
+      "--read-only-head",
+      head,
+      "--allow-probe",
+    ],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+  let stdout = "";
+  let stderr = "";
+  proc.stdout.on("data", (c) => (stdout += c));
+  proc.stderr.on("data", (c) => (stderr += c));
+
+  const requests = [
+    { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    // Probe 1: real repro script proves auth.py bug, verifies no .git inside sandbox
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "run_sandbox_probe",
+        arguments: {
+          command: ["python3", "{script}"],
+          script:
+            "import os, sys, auth\nassert not os.path.exists('.git'), 'git leaked'\nassert auth.allow('other', 'owner') is False, 'tenant bypass'\n",
+        },
+      },
+    },
+    // Probes 2..4 consume remaining budget; Probe 5 must be rejected
+    ...[3, 4, 5, 6].map((id) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: {
+        name: "run_sandbox_probe",
+        arguments: { command: ["true"] },
+      },
+    })),
+  ];
+  for (const r of requests) proc.stdin.write(JSON.stringify(r) + "\n");
+  proc.stdin.end();
+  const code = await new Promise((resolve) => proc.once("exit", resolve));
+  assert.equal(code, 0, stderr);
+
+  const lines = stdout
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+  assert.deepEqual(
+    lines[0].result.tools.map((tool) => tool.name),
+    ["graph_lookup", "run_sandbox_probe"],
+  );
+  const probe1 = JSON.parse(lines[1].result.content[0].text);
+  assert.equal(probe1.observed, "failed");
+  assert.equal(probe1.exitCode, 1);
+  assert.match(probe1.output, /tenant bypass/);
+  assert.doesNotMatch(probe1.output, /git leaked/);
+  // Probes 2, 3, 4 pass; Probe 5 (id 6) exceeds budget
+  for (const idx of [2, 3, 4]) {
+    const p = JSON.parse(lines[idx].result.content[0].text);
+    assert.equal(p.observed, "passed");
+  }
+  assert.equal(lines[5].result.isError, true);
+  assert.match(lines[5].result.content[0].text, /budget exceeded/);
+});
