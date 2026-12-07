@@ -279,6 +279,9 @@ try {
         await tasks.getAttribute("aria-label"),
         "Codex is working on a task",
       );
+      await page
+        .locator('#viewHead .task-peek[data-state="working"]')
+        .waitFor({ timeout: 15000 });
       assert.equal(
         await page
           .locator('#viewHead .task-peek[data-state="working"]')
