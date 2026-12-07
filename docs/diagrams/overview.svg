@@ -51,7 +51,7 @@
 
   <text x="32" y="38" class="font-ui eyebrow">1. WORK ANYWHERE</text>
   <text x="324" y="38" class="font-ui eyebrow">2. VERIFY IN ISOLATION</text>
-  <text x="676" y="38" class="font-ui eyebrow">3. PROOF RECEIPT</text>
+  <text x="676" y="38" class="font-ui eyebrow">3. RECEIPT</text>
 
   <path d="M 268 118 C 296 118, 294 160, 318 168" fill="none" stroke="#087359" stroke-width="2" stroke-opacity="0.78" marker-end="url(#arrow-teal)"/>
   <path d="M 268 264 C 296 264, 294 222, 318 214" fill="none" stroke="#087359" stroke-width="2" stroke-opacity="0.78" marker-end="url(#arrow-teal)"/>

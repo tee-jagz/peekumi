@@ -1,40 +1,38 @@
 # Architecture
 
-Production backend is **Rust**; browser UI is plain **JavaScript, HTML/CSS, and SVG**.
-
-## System overview
+Backend: **Rust** (`backend/`). UI: plain **JavaScript, HTML/CSS, and SVG** (`frontend/`).
 
 ![Peekumi system architecture](diagrams/architecture.svg)
 
-## Runtime components
+## Modules
 
-| Module | Responsibility | Key invariant |
+| Module | Role | Boundary |
 | --- | --- | --- |
-| `main.rs` · `sessions.rs` | Axum server, embedded frontend, constant-time token auth, 30-day HttpOnly cookies | Never exposes source without session/token |
-| `engine.rs` · `worker.rs` | Git tree/blob reads, 6-snapshot LRU cache, directory summaries, `rule_check`, `crap` | Read-only; never executes inspected code |
-| `adapters/` | `LanguageAdapter` contract: Rust (`syn`), Python (stdlib AST), JS/TS/Svelte (bundled TypeScript compiler) | Explicit file-level fallback on parse/helper failure |
-| `relationships.rs` · `rules.rs` | Static edge resolution, 3 rule forms, internal vs external unresolved split, `.peekumi.json` strict schema | Always evaluates committed `start` config |
-| `process.rs` | Bounded subprocess runner (30s default) + shared `resolve_executable` (bundled sibling → `PATH` → standard dirs) | Explicit paths preserved verbatim |
-| `worktree.rs` | Snapshots uncommitted edits into private `state/worktree-objects` | Always excludes `.peekumi/` and custom in-repo state dirs; never modifies `.git` |
-| `verify.rs` · `review.rs` · `crap.rs` | Offline Seatbelt/bwrap check runner, `newTests` fail-to-pass, diff secret & dynamic-import scanner, multi-lang CRAP, scoped `reviews` | Fail-closed sandbox; no network in check phase |
-| `harness.rs` | Standalone CLI (`init`, `verify`, `hook`, `rules`, `crap`, `receipt`, `mcp`), mobile receipts, MCP tools & prompts | Zero PWA required |
-| `workflow.rs` · `runner.rs` · `agent_session.rs` | SQLite task/comment store, isolated `peekumi/*` worktrees, live sessions, push notifications | Explicit owner confirmation before merge |
-| `frontend/` | Single SVG graph canvas (`canvas.js`), pure map model (`model.js`), component library (`ui.js`/`ui.css`) | Renders repo strings via `textContent` only |
+| `main.rs` · `sessions.rs` | Axum server, embedded frontend, constant-time token auth, 30-day HttpOnly cookies | Rejects unauthenticated source reads |
+| `engine.rs` · `worker.rs` | Git tree/blob reads, 6-snapshot LRU cache, directory summaries, `rule_check`, `crap` | Read-only; never runs repo code |
+| `adapters/` | `LanguageAdapter` parsers: Rust (`syn`), Python (`ast`), JS/TS/Svelte (`typescript`) | File-level fallback on parse/helper failure |
+| `relationships.rs` · `rules.rs` | Edge resolution, 3 rule forms, internal vs external unresolved split, `.peekumi.json` schema | Loads config from committed `start` |
+| `process.rs` | Bounded subprocess runner (30s default) and `resolve_executable` | Explicit paths preserved verbatim |
+| `worktree.rs` | Snapshots uncommitted edits into `state/worktree-objects` | Excludes `.peekumi/` and in-repo state dirs; never touches `.git` |
+| `verify.rs` · `review.rs` · `crap.rs` | Seatbelt/bwrap runner, `newTests` fail→pass, diff secret/dynamic-import scan, CRAP, `reviews` | Fail-closed sandbox; no network in check phase |
+| `harness.rs` | CLI (`init`, `verify`, `hook`, `rules`, `crap`, `receipt`, `mcp`), receipts, MCP tools/prompts | No server required |
+| `workflow.rs` · `runner.rs` · `agent_session.rs` | SQLite task/comment store, `peekumi/*` worktrees, live sessions, Web Push | Owner confirmation required before merge |
+| `frontend/` | SVG graph canvas (`canvas.js`), map model (`model.js`), UI components (`ui.js`/`ui.css`) | Renders repo text via `textContent` only |
 
-*Legacy Node backend in `test/reference/` is kept only as an equivalence oracle and benchmark baseline.*
+*`test/reference/` holds the legacy Node backend used only as an equivalence and benchmark baseline.*
 
 ## Trust boundaries
 
-| Boundary | Guarantee |
+| Boundary | Rule |
 | --- | --- |
-| **Inspection** | Strictly read-only on committed Git objects (plus private `worktree-objects` snapshots). Never follows symlinks or runs Git textconv/drivers. |
-| **Verification** | Runs in OS sandbox (`sandbox-exec` / `bwrap`) on a `.git`-free `git archive` copy; loads `.peekumi.json` only from committed `start` or allowlisted `configRef`. |
-| **Agent writes** | Tasks & sessions run in isolated worktrees on `peekumi/*` branches. Checkout changes only on explicit owner **Merge** (fast-forward with undo, never pushes). |
-| **Honest accounting** | Every tracked file stays visible; restricted, binary, large, unanalysed, and degraded files keep explicit labels. No invented health scores. |
+| **Inspection** | Read-only on Git objects and private `worktree-objects`. Ignores symlinks and Git textconv/drivers. |
+| **Verification** | Runs in `sandbox-exec` / `bwrap` on a `.git`-free `git archive` copy; loads `.peekumi.json` from committed `start` or allowlisted `configRef`. |
+| **Agent writes** | Runs in isolated `peekumi/*` worktrees. Checkout updates only on explicit owner **Merge** (fast-forward with undo; never pushes). |
+| **File visibility** | All tracked files stay on the map; restricted, binary, oversized, unanalysed, and degraded files keep explicit labels. |
 
-## HTTP API quick reference
+## HTTP API
 
-All endpoints except pairing require an owner/read-only session cookie or bearer token.
+All endpoints except pairing require a session cookie or bearer token.
 
 | Group | Endpoints |
 | --- | --- |
@@ -45,4 +43,4 @@ All endpoints except pairing require an owner/read-only session cookie or bearer
 | **Verification & CRAP** | `POST /api/verify/runs` · `GET /api/verify/runs` · `GET /api/verify/runs/<id>` · `GET /api/crap?base=&head=` |
 | **Push** | `GET /api/push/key` · `POST /api/push/subscribe` · `DELETE /api/push/subscribe` |
 
-See [VERIFICATION.md](VERIFICATION.md) for the standalone CLI/MCP contract and [WORKFLOW.md](WORKFLOW.md) for task/session endpoints.
+See [VERIFICATION.md](VERIFICATION.md) for CLI/MCP and [WORKFLOW.md](WORKFLOW.md) for task/session endpoints.
