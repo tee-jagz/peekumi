@@ -390,5 +390,28 @@
         "timeoutSeconds": 300
       }
     ]
-  }
+  },
+  "reviews": [
+    {
+      "id": "sandbox-auth-boundary",
+      "name": "Sandbox & auth",
+      "paths": [
+        "backend/verify.rs",
+        "backend/main.rs",
+        "backend/sessions.rs",
+        "backend/review.rs",
+        "backend/worktree.rs",
+        "backend/merge.rs"
+      ],
+      "prompt": "Check only security and trust boundaries static tools cannot prove: missing auth/role checks, sandbox escapes, checkout or .git writes during read-only paths, or uncommitted config tampering.",
+      "mode": "blocking"
+    },
+    {
+      "id": "test-intent",
+      "name": "Test intent",
+      "paths": ["test/**"],
+      "prompt": "Check only whether edited tests genuinely prove the changed behavior: flag mocks that hide the bug, tautological assertions, or weakened expectations.",
+      "mode": "advisory"
+    }
+  ]
 }
