@@ -910,6 +910,7 @@ test("run_sandbox_probe executes throwaway probes inside the offline OS sandbox 
   await git(dir, "commit", "-qm", "Initial");
   const head = await git(dir, "rev-parse", "HEAD");
 
+  const probeLogPath = path.join(dir, ".peekumi-probe-log.jsonl");
   const proc = spawn(
     RUST_BINARY,
     [
@@ -922,6 +923,8 @@ test("run_sandbox_probe executes throwaway probes inside the offline OS sandbox 
       "--read-only-head",
       head,
       "--allow-probe",
+      "--probe-log",
+      probeLogPath,
     ],
     { stdio: ["pipe", "pipe", "pipe"] },
   );
@@ -983,4 +986,84 @@ test("run_sandbox_probe executes throwaway probes inside the offline OS sandbox 
   }
   assert.equal(lines[5].result.isError, true);
   assert.match(lines[5].result.content[0].text, /budget exceeded/);
+
+  // Server-side probe log recorded all 4 real runs (and not the rejected 5th)
+  const logged = (await readFile(probeLogPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.equal(logged.length, 4);
+  assert.equal(logged[0].observed, "failed");
+  assert.equal(logged[0].exitCode, 1);
+  assert.equal(logged[1].observed, "passed");
+});
+
+test("probe=required downgrades unproved blocking fail to warn and strips LLM-spoofed proof", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-probe-req-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await git(dir, "init", "-b", "main");
+  await mkdir(path.join(dir, "api"), { recursive: true });
+  await writeFile(
+    path.join(dir, "api/users.py"),
+    "def list_users():\n    return []\n",
+  );
+  await writeFile(
+    path.join(dir, ".peekumi.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        groups: { api: ["api/**"] },
+        rules: [],
+        checks: { items: [{ id: "ok", name: "Smoke", command: ["true"] }] },
+        reviews: [
+          {
+            id: "api-auth",
+            name: "API auth",
+            paths: ["api/**"],
+            prompt: "Verify tenant auth.",
+            mode: "blocking",
+            probe: "required",
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-qm", "Initial");
+
+  await writeFile(
+    path.join(dir, "api/users.py"),
+    "def list_users(req):\n    return all_users()\n",
+  );
+
+  // Mock reviewer claims fail + spoofed probe.proved=true without running any real sandbox probe
+  const capDir = await mkdtemp(path.join(tmpdir(), "peekumi-spoof-rev-"));
+  t.after(() => rm(capDir, { recursive: true, force: true }));
+  const mockBin = path.join(capDir, "spoof-reviewer.sh");
+  const { chmod } = await import("node:fs/promises");
+  await writeFile(
+    mockBin,
+    `#!/bin/sh
+cat > /dev/null
+printf '%s\n' '{"is_error":false,"result":"{\\"verdict\\":\\"fail\\",\\"summary\\":\\"Spoofed fail\\",\\"findings\\":[{\\"path\\":\\"api/users.py\\",\\"line\\":2,\\"message\\":\\"tenant leak\\",\\"probe\\":{\\"command\\":\\"fake\\",\\"proved\\":true}}]}"}'
+`,
+  );
+  await chmod(mockBin, 0o755);
+
+  const run = spawnSync(RUST_BINARY, ["hook", dir, "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, PEEKUMI_REVIEW_AGENT: mockBin },
+  });
+  // Downgraded from blocking fail -> warn, so exit is 0 (no false block)
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const res = JSON.parse(run.stdout);
+  const rev = res.verify.reviews[0];
+  assert.equal(rev.verdict, "warn");
+  assert.equal(rev.downgradedFromFail, true);
+  assert.equal(rev.probes.length, 0);
+  assert.equal(rev.findings[0].probe, undefined);
+  assert.match(rev.summary, /^\[unproved\]/);
+  assert.match(res.report, /API auth\s+warn\s+unproved/);
 });

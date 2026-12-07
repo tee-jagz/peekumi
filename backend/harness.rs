@@ -91,6 +91,9 @@ pub struct Harness {
     /// with a hard per-session budget of 4 offline sandbox runs.
     pub probe_enabled: bool,
     pub probe_budget: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Optional server-side JSONL log path (`--probe-log`) where every real `run_sandbox_probe`
+    /// execution is recorded for server-verified `"probe": "required"` enforcement.
+    pub probe_log: Option<PathBuf>,
 }
 
 impl Harness {
@@ -110,6 +113,7 @@ impl Harness {
             lookup_scope: None,
             probe_enabled: false,
             probe_budget: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            probe_log: None,
         })
     }
 
@@ -421,8 +425,8 @@ impl Harness {
         if let Some(mode) = args["mode"].as_str().filter(|s| !s.is_empty()) {
             item["mode"] = json!(mode);
         }
-        if let Some(probe) = args["probe"].as_bool() {
-            item["probe"] = json!(probe);
+        if !args["probe"].is_null() {
+            item["probe"] = args["probe"].clone();
         }
         let parsed = rules::parse_reviews(&json!([item.clone()]))?;
         let spec = &parsed[0];
@@ -1880,11 +1884,15 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                 ("reviewed", "warn") => (
                     "~",
                     "warn",
-                    format!(
-                        "{} issue{}",
-                        findings.len(),
-                        if findings.len() == 1 { "" } else { "s" }
-                    ),
+                    if rev["downgradedFromFail"] == true {
+                        "unproved".to_string()
+                    } else {
+                        format!(
+                            "{} issue{}",
+                            findings.len(),
+                            if findings.len() == 1 { "" } else { "s" }
+                        )
+                    },
                 ),
                 ("reviewed", "fail") => (
                     "✗",
@@ -1915,19 +1923,19 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
                     for wrapped in wrap_text(msg, 32, 4) {
                         lines.push(format!("    {wrapped}"));
                     }
-                    if let Some(probe) = f["probe"].as_object()
-                        && let Some(cmd) = probe.get("command").and_then(Value::as_str)
-                    {
-                        let ex = probe
-                            .get("exitCode")
-                            .and_then(Value::as_i64)
-                            .map(|c| format!("exit {c}"))
-                            .unwrap_or_else(|| "probe".to_string());
-                        lines.push(format!(
-                            "    proof: {}",
-                            truncate_chars(&format!("{ex} · {cmd}"), 25)
-                        ));
-                    }
+                }
+                if let Some(probe) = rev["verifiedProbe"].as_object()
+                    && let Some(cmd) = probe.get("command").and_then(Value::as_str)
+                {
+                    let ex = probe
+                        .get("exitCode")
+                        .and_then(Value::as_i64)
+                        .map(|c| format!("exit {c}"))
+                        .unwrap_or_else(|| "probe".to_string());
+                    lines.push(format!(
+                        "  └ proved: {}",
+                        truncate_chars(&format!("{ex} · {cmd}"), 26)
+                    ));
                 }
             }
         }
@@ -2272,7 +2280,7 @@ pub fn mcp_tools() -> Value {
                     "prompt": {"type": "string", "description": "What an independent read-only reviewer should check on matching changed files."},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional path globs that trigger this review layer."},
                     "mode": {"type": "string", "enum": ["advisory", "blocking"], "description": "advisory (default) or blocking."},
-                    "probe": {"type": "boolean", "description": "Defaults to true (allows throwaway repro probes inside Peekumi's offline OS sandbox, max 4 probes). Set false to opt out for read-only reviews."},
+                    "probe": {"oneOf": [{"type": "boolean"}, {"type": "string", "enum": ["off", "optional", "required"]}], "description": "Defaults to true (optional offline sandbox probes, max 4). Set \"required\" to require a server-verified failing sandbox probe to fail, or false to opt out (read-only)."},
                     "reason": {"type": "string"}
                 },
                 "required": ["id", "prompt"],
@@ -2470,6 +2478,7 @@ impl Harness {
             lookup_scope: None,
             probe_enabled: false,
             probe_budget: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            probe_log: None,
         })
     }
     /// Renders one live MCP prompt (`audit-architecture`, `setup-verification`, or `add-check-layer`)
@@ -2708,7 +2717,7 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
                                 .and_then(|command| {
                                     let script = args["script"].as_str();
                                     let timeout = args["timeout_seconds"].as_u64().unwrap_or(30);
-                                    verify::run_probe_in_sandbox(
+                                    let res = verify::run_probe_in_sandbox(
                                         &harness.repo,
                                         &harness.state,
                                         pinned_start,
@@ -2716,7 +2725,34 @@ pub fn handle_mcp_request(harness: &Harness, request: &Value) -> Option<Value> {
                                         &command,
                                         script,
                                         timeout,
-                                    )
+                                    )?;
+                                    if let Some(ref log_path) = harness.probe_log
+                                        && let Ok(mut file) = std::fs::OpenOptions::new()
+                                            .create(true)
+                                            .append(true)
+                                            .open(log_path)
+                                    {
+                                        let output_excerpt: String = res["output"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .lines()
+                                            .rev()
+                                            .find(|l| !l.trim().is_empty())
+                                            .unwrap_or("")
+                                            .trim()
+                                            .chars()
+                                            .take(100)
+                                            .collect();
+                                        let entry = json!({
+                                            "command": command,
+                                            "usedScript": script.is_some(),
+                                            "observed": res["observed"],
+                                            "exitCode": res["exitCode"],
+                                            "outputExcerpt": output_excerpt,
+                                        });
+                                        let _ = writeln!(file, "{entry}");
+                                    }
+                                    Ok(res)
                                 })
                         }
                     }
@@ -2837,6 +2873,9 @@ struct McpCli {
     /// Also expose `run_sandbox_probe` (offline Seatbelt/bwrap, max 4 probes) in read-only mode.
     #[arg(long, hide = true)]
     allow_probe: bool,
+    /// Server-side JSONL log path recording real `run_sandbox_probe` runs (used with `--allow-probe`).
+    #[arg(long, hide = true)]
+    probe_log: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -3056,6 +3095,9 @@ pub fn mcp_cli(args: Vec<String>) -> ! {
         if let (Some(s), Some(e)) = (opts.read_only_start, opts.read_only_head) {
             h.lookup_scope = Some((s, e));
             h.probe_enabled = opts.allow_probe;
+            if opts.allow_probe {
+                h.probe_log = opts.probe_log;
+            }
         }
         let stdin = std::io::stdin();
         let stdout = std::io::stdout();

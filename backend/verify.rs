@@ -315,6 +315,8 @@ fn build_review_records(
                 "verdict": Value::Null,
                 "summary": Value::Null,
                 "findings": [],
+                "probes": [],
+                "downgradedFromFail": false,
                 "droppedUngrounded": 0,
                 "reviewer": Value::Null,
                 "source": Value::Null,
@@ -1076,10 +1078,9 @@ Do NOT report formatting, lint, type, static import-rule, or secret issues; dete
 You have two server-locked tools: \
 1. `mcp__peekumi__graph_lookup` (read-only code/graph inspection on `start..head`). \
 2. `mcp__peekumi__run_sandbox_probe` (executes a throwaway command or `{script}` inside Peekumi's offline OS sandbox against the archived `head`, max 4 probes, 60s timeout). \
-Before reporting ANY finding, verify surrounding guards/callees via `graph_lookup` and, whenever a runtime, logic, or boundary defect is testable, run a minimal repro with `run_sandbox_probe` to prove it. \
-When a probe proves a defect, attach `\"probe\":{\"command\":\"...\",\"exitCode\":N,\"proved\":true}` to that finding. \
+Before reporting ANY finding, verify surrounding guards/callees via `graph_lookup` and, whenever a runtime, logic, or boundary defect is testable, run a minimal repro with `run_sandbox_probe` to prove it (Peekumi records real sandbox probe exits server-side). \
 Return strict JSON only (no prose before or after): \
-{\"verdict\":\"pass\"|\"warn\"|\"fail\",\"summary\":\"<=80 chars\",\"findings\":[{\"path\":\"...\",\"line\":1,\"message\":\"<=110 chars\",\"probe\":{\"command\":\"...\",\"exitCode\":1,\"proved\":true}}]}. \
+{\"verdict\":\"pass\"|\"warn\"|\"fail\",\"summary\":\"<=80 chars\",\"findings\":[{\"path\":\"...\",\"line\":1,\"message\":\"<=110 chars\"}]}. \
 Keep at most 3 findings. If verified cleanly with no concrete defects, return verdict \"pass\" and findings [].";
 
 /// Executes a throwaway verification probe inside Peekumi's offline OS sandbox against `head`.
@@ -1256,23 +1257,80 @@ fn ground_review_findings(findings: Vec<Value>, matched_paths: &[String]) -> (Ve
         }
         let line = f["line"].as_u64().filter(|&n| n > 0);
         let trimmed_msg: String = msg.chars().take(160).collect();
-        let probe = f["probe"].as_object().and_then(|p| {
-            let cmd = p.get("command").and_then(Value::as_str)?.trim();
-            if cmd.is_empty() {
-                return None;
-            }
-            let exit_code = p.get("exitCode").and_then(Value::as_i64);
-            let proved = p.get("proved").and_then(Value::as_bool).unwrap_or(false);
-            let short_cmd: String = cmd.chars().take(120).collect();
-            Some(json!({ "command": short_cmd, "exitCode": exit_code, "proved": proved }))
-        });
-        let mut item = json!({ "path": norm, "line": line, "message": trimmed_msg });
-        if let Some(p) = probe {
-            item["probe"] = p;
-        }
-        kept.push(item);
+        // Never trust self-reported LLM `probe` fields — proof comes only from Peekumi's server log.
+        kept.push(json!({ "path": norm, "line": line, "message": trimmed_msg }));
     }
     (kept, dropped)
+}
+
+/// Reads server-written sandbox probe records (JSONL) emitted by `peekumi mcp --probe-log`.
+fn read_probe_log(path: &Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|v| v.is_object())
+        .collect()
+}
+
+/// Enforces server-side probe verification:
+/// - Never trusts LLM-claimed proof; reads real `server_probes` recorded by Peekumi's sandbox.
+/// - Returns review-level `verifiedProbe` evidence when a substantive sandbox probe failed
+///   (never arbitrarily pinned onto `findings[0]`).
+/// - When `probe_mode == "required"` and `verdict == "fail"` with no substantive failing probe
+///   or no grounded findings, downgrades `verdict` to `"warn"` and returns `downgraded = true`.
+fn apply_server_probe_verification(
+    probe_mode: &str,
+    verdict: &str,
+    summary: &str,
+    findings: &[Value],
+    server_probes: &[Value],
+) -> (String, String, bool, Value) {
+    let failing_probe = server_probes.iter().find(|p| {
+        let failed = p["observed"] == "failed" && p["exitCode"].as_i64().is_some_and(|c| c != 0);
+        let substantive =
+            p["usedScript"] == true || p["command"].as_array().is_some_and(|a| a.len() >= 2);
+        failed && substantive
+    });
+    let verified_probe = if let Some(fp) = failing_probe {
+        let cmd = fp["command"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        let short_cmd: String = cmd.chars().take(120).collect();
+        json!({
+            "command": short_cmd,
+            "exitCode": fp["exitCode"],
+            "outputExcerpt": fp["outputExcerpt"].as_str().unwrap_or(""),
+            "proved": true,
+            "verifiedBy": "sandbox-log",
+        })
+    } else {
+        Value::Null
+    };
+    if probe_mode == "required"
+        && verdict == "fail"
+        && (failing_probe.is_none() || findings.is_empty())
+    {
+        let new_summary = if summary.is_empty() {
+            "[unproved] no failing sandbox probe".to_string()
+        } else {
+            format!("[unproved] {summary}")
+        };
+        return ("warn".to_string(), new_summary, true, Value::Null);
+    }
+    (
+        verdict.to_string(),
+        summary.to_string(),
+        false,
+        verified_probe,
+    )
 }
 
 /// Extracts a review JSON object from raw reviewer stdout (supports Claude `--output-format json`
@@ -1386,7 +1444,7 @@ fn run_independent_reviews(
     }
     let _review_guard = ReviewDir(review_path.clone());
     let review_cwd = review_path.as_path();
-    let build_mcp_config = |allow_probe: bool| -> Option<String> {
+    let build_mcp_config = |allow_probe: bool, probe_log: Option<&Path>| -> Option<String> {
         let exe = std::env::current_exe().ok()?;
         let mut mcp_args = vec![
             "mcp".to_string(),
@@ -1400,6 +1458,10 @@ fn run_independent_reviews(
         ];
         if allow_probe {
             mcp_args.push("--allow-probe".to_string());
+            if let Some(log_path) = probe_log {
+                mcp_args.push("--probe-log".to_string());
+                mcp_args.push(log_path.to_str()?.to_string());
+            }
         }
         Some(
             json!({
@@ -1414,7 +1476,7 @@ fn run_independent_reviews(
         )
     };
 
-    for entry in review_records.iter_mut() {
+    for (idx, entry) in review_records.iter_mut().enumerate() {
         if entry["status"] != "pending" {
             continue;
         }
@@ -1459,13 +1521,32 @@ fn run_independent_reviews(
         let sanitized_diff = diff_excerpt
             .replace(&fence_open, "[redacted-fence]")
             .replace(&fence_close, "[redacted-fence]");
+        let probe_mode = match &entry["probe"] {
+            Value::Bool(false) => "off",
+            Value::String(s) if s == "off" => "off",
+            Value::String(s) if s == "required" => "required",
+            _ => "optional",
+        };
+        let allow_probe = probe_mode != "off";
+        let probe_log_path = review_cwd.join(format!("probes-{idx}.jsonl"));
+        let probe_note = if probe_mode == "required" {
+            "\nPROBE REQUIREMENT: You MUST prove any defect with a real failing run_sandbox_probe execution; unproved fails will be downgraded to warn.\n"
+        } else {
+            ""
+        };
         let user_prompt = format!(
-            "REVIEW: {name}\nRUBRIC: {rubric}\nSTART: {start}\nHEAD: {head}\n\nMATCHED PATHS:\n{}\n\n{fence_open}\n{sanitized_diff}\n{fence_close}\n",
+            "REVIEW: {name}\nRUBRIC: {rubric}{probe_note}\nSTART: {start}\nHEAD: {head}\n\nMATCHED PATHS:\n{}\n\n{fence_open}\n{sanitized_diff}\n{fence_close}\n",
             matched_paths.join("\n")
         );
-        let probe_mode = entry["probe"].as_bool().unwrap_or(true);
-        let mcp_config = build_mcp_config(probe_mode);
-        let (system_prompt, allowed_tools, max_turns, timeout_secs) = if probe_mode {
+        let mcp_config = build_mcp_config(
+            allow_probe,
+            if allow_probe {
+                Some(probe_log_path.as_path())
+            } else {
+                None
+            },
+        );
+        let (system_prompt, allowed_tools, max_turns, timeout_secs) = if allow_probe {
             (
                 INDEPENDENT_PROBE_SYSTEM,
                 "mcp__peekumi__graph_lookup,mcp__peekumi__run_sandbox_probe",
@@ -1519,10 +1600,22 @@ fn run_independent_reviews(
         let summary = parsed["summary"].as_str().unwrap_or("").trim();
         let raw_findings = parsed["findings"].as_array().cloned().unwrap_or_default();
         let (clean_findings, dropped) = ground_review_findings(raw_findings, &matched_paths);
+        let server_probes = read_probe_log(&probe_log_path);
+        let (final_verdict, final_summary, downgraded, verified_probe) =
+            apply_server_probe_verification(
+                probe_mode,
+                verdict,
+                summary,
+                &clean_findings,
+                &server_probes,
+            );
         entry["status"] = json!("reviewed");
-        entry["verdict"] = json!(verdict);
-        entry["summary"] = json!(summary.chars().take(160).collect::<String>());
+        entry["verdict"] = json!(final_verdict);
+        entry["summary"] = json!(final_summary.chars().take(160).collect::<String>());
         entry["findings"] = json!(clean_findings);
+        entry["probes"] = json!(server_probes);
+        entry["verifiedProbe"] = verified_probe;
+        entry["downgradedFromFail"] = json!(downgraded);
         entry["droppedUngrounded"] = json!(dropped);
         entry["reviewer"] = json!(reviewer_label);
         entry["source"] = json!("independent");
@@ -3392,5 +3485,58 @@ mod tests {
         let parsed = parse_review_json(claude_envelope).unwrap();
         assert_eq!(parsed["verdict"], "warn");
         assert_eq!(parsed["findings"][0]["path"], "api/users.py");
+    }
+
+    #[test]
+    fn server_probe_verification_strips_llm_claims_and_enforces_required() {
+        let matched = vec!["api/auth.py".to_string()];
+        // LLM-spoofed `probe` field is stripped by ground_review_findings
+        let (findings, _) = ground_review_findings(
+            vec![json!({
+                "path": "api/auth.py",
+                "line": 8,
+                "message": "tenant bypass",
+                "probe": { "command": "fake", "proved": true }
+            })],
+            &matched,
+        );
+        assert!(findings[0].get("probe").is_none());
+
+        // Bare 1-arg `false` probe without script does NOT satisfy probe="required"
+        let (v, summary, downgraded, vp) = apply_server_probe_verification(
+            "required",
+            "fail",
+            "Missing tenant check",
+            &findings,
+            &[
+                json!({ "command": ["false"], "usedScript": false, "observed": "failed", "exitCode": 1 }),
+            ],
+        );
+        assert_eq!(v, "warn");
+        assert!(downgraded);
+        assert!(summary.starts_with("[unproved] "));
+        assert!(vp.is_null());
+
+        // With a substantive server-logged failing probe, fail stays fail with review-level verifiedProbe
+        let (v2, summary2, downgraded2, vp2) = apply_server_probe_verification(
+            "required",
+            "fail",
+            "Missing tenant check",
+            &findings,
+            &[json!({
+                "command": ["python3", "{script}"],
+                "usedScript": true,
+                "observed": "failed",
+                "exitCode": 1,
+                "outputExcerpt": "AssertionError: tenant bypass"
+            })],
+        );
+        assert_eq!(v2, "fail");
+        assert!(!downgraded2);
+        assert_eq!(summary2, "Missing tenant check");
+        assert!(findings[0].get("probe").is_none());
+        assert_eq!(vp2["proved"], true);
+        assert_eq!(vp2["verifiedBy"], "sandbox-log");
+        assert_eq!(vp2["exitCode"], 1);
     }
 }

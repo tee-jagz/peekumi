@@ -77,7 +77,8 @@ pub struct ReviewSpec {
     pub prompt: String,
     pub paths: Vec<String>,
     pub mode: String,
-    pub probe: bool,
+    /// `"off"` (`false`), `"optional"` (`true` / omitted), or `"required"`.
+    pub probe: String,
 }
 /// Validates a relative path inside the archived repository copy (no leading `/`, no `..`, no NUL).
 fn relative_path(raw: &str, field: &str) -> Result<String> {
@@ -466,10 +467,13 @@ pub fn parse_reviews(value: &Value) -> Result<Vec<ReviewSpec>> {
             Some("blocking") => "blocking".to_string(),
             _ => bail!("Review layer {id} mode must be advisory or blocking"),
         };
-        let probe = match item["probe"].as_bool() {
-            Some(b) => b,
-            None if item["probe"].is_null() => true,
-            _ => bail!("Review layer {id} probe must be a boolean"),
+        let probe = match &item["probe"] {
+            Value::Null | Value::Bool(true) => "optional".to_string(),
+            Value::Bool(false) => "off".to_string(),
+            Value::String(s) if s == "required" => "required".to_string(),
+            Value::String(s) if s == "optional" => "optional".to_string(),
+            Value::String(s) if s == "off" => "off".to_string(),
+            _ => bail!("Review layer {id} probe must be true, false, or \"required\""),
         };
         out.push(ReviewSpec {
             id,
@@ -1310,14 +1314,22 @@ mod tests {
         let reviews = parse_reviews(&val["reviews"]).unwrap();
         assert_eq!(reviews.len(), 1);
         assert_eq!(reviews[0].mode, "blocking");
-        assert!(reviews[0].probe, "probe should default to true");
+        assert_eq!(reviews[0].probe, "optional");
         let opted_out = parse_reviews(&json!([{
             "id": "copy",
             "prompt": "Check doc clarity.",
             "probe": false
         }]))
         .unwrap();
-        assert!(!opted_out[0].probe);
+        assert_eq!(opted_out[0].probe, "off");
+        let required = parse_reviews(&json!([{
+            "id": "runtime-auth",
+            "prompt": "Prove tenant isolation.",
+            "probe": "required"
+        }]))
+        .unwrap();
+        assert_eq!(required[0].probe, "required");
+        assert!(parse_reviews(&json!([{"id": "bad", "prompt": "x", "probe": "maybe"}])).is_err());
 
         // Reject invalid mode, unknown field, and invalid layer slug
         assert!(parse_reviews(&json!([{"id": "a", "prompt": "x", "mode": "strict"}])).is_err());
