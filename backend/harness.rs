@@ -1361,7 +1361,12 @@ fn check_signal(check: &Value) -> (String, Option<String>) {
         return ("passed base".into(), None);
     }
     if obs == "inconclusive" {
-        return ("inconclusive".into(), None);
+        let hint = match check["detail"].as_str().unwrap_or("") {
+            d if d.contains("Timed out") => "passed head; base timed out",
+            d if d.contains("archive") => "could not overlay start commit",
+            _ => "passed head; base import/setup error",
+        };
+        return ("inconclusive".into(), Some(hint.into()));
     }
     if obs == "fail_to_pass" {
         return ("fail->pass".into(), None);
@@ -1735,7 +1740,7 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
             let obs = c["observed"].as_str().unwrap_or("unknown");
             let mark = if c["matched"] == true {
                 "✓"
-            } else if obs == "skipped" {
+            } else if matches!(obs, "skipped" | "inconclusive") {
                 "~"
             } else if obs == "blocked" {
                 "!"
@@ -3621,6 +3626,34 @@ mod tests {
         assert!(
             legacy_text.contains("RULES\n~ not checked"),
             "{legacy_text}"
+        );
+
+        // Inconclusive newTests render with neutral `~` and a plain-English hint, not `✗`
+        let inc = json!({
+            "id": "vinc",
+            "state": "passed",
+            "start": "aaaaaaa000000000000000000000000000000000",
+            "head": "bbbbbbb000000000000000000000000000000000",
+            "configCommit": "aaaaaaa000000000000000000000000000000000",
+            "sandbox": { "engine": "seatbelt" },
+            "checks": [{
+                "id": "new-test-0",
+                "name": "New test · tests/test_proactive_agent.py",
+                "kind": "new_test",
+                "file": "tests/test_proactive_agent.py",
+                "matched": false,
+                "observed": "inconclusive",
+                "detail": "Compile/import/setup error on start overlay — not proof",
+                "durationMs": 1200,
+                "output": "ModuleNotFoundError: No module named 'app.api.intake'"
+            }]
+        });
+        let inc_text = format_receipt(&inc, None);
+        assert!(inc_text.contains("~ proactive_agent"), "{inc_text}");
+        assert!(!inc_text.contains("✗ proactive_agent"), "{inc_text}");
+        assert!(
+            inc_text.contains("└ passed head; base import/setup error"),
+            "{inc_text}"
         );
 
         // Parser failures in scope must NEVER print a false-green PASS
