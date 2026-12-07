@@ -121,8 +121,7 @@ receipt: v96a8ae34ea504a
       "name": "API auth",
       "paths": ["api/**"],
       "prompt": "Verify auth and tenant isolation on changed routes. Cite file:line.",
-      "mode": "blocking",
-      "probe": true
+      "mode": "blocking"
     }
   ]
 }
@@ -130,7 +129,7 @@ receipt: v96a8ae34ea504a
 
 - **Custom check layers:** Set `layer` on any `checks.items` entry. Print `PEEKUMI_SIGNAL: <text>` to stdout to set its receipt summary.
 - **`newTests`:** Overlays added/edited test files onto `start` (must fail) and `head` (must pass). Optional `paths` filters to sandbox-safe tests.
-- **`reviews`:** Runs automatically when `paths` match changed files via Peekumi's zero-tool read-only verifier (`source: "independent"`) with server-locked `graph_lookup` pinned to `start..head`. Set `"probe": true` to also allow throwaway repro probes via `run_sandbox_probe` inside Peekumi's offline OS sandbox (max 4 probes, 60s timeout, no network, no `.git`). Pass `--no-reviews` (`run_reviews: false` in MCP) to skip automatic execution, or attach externally via `record_review` (`source: "recorded"`). Findings are grounded strictly to `matchedPaths` and capped at 3. `propose_review` rejects checks that deterministic tools (`checks.items`, `rules[]`, `SECRETS`) already cover.
+- **`reviews`:** Runs automatically when `paths` match changed files via Peekumi's zero-tool independent verifier (`source: "independent"`) with server-locked `graph_lookup` (pinned to `start..head`) and `run_sandbox_probe` enabled by default (max 4 offline Seatbelt/bwrap probes, 60s timeout, no network, no `.git`; set `"probe": false` to opt out). Pass `--no-reviews` (`run_reviews: false` in MCP) to skip automatic execution, or attach externally via `record_review` (`source: "recorded"`). Findings are grounded strictly to `matchedPaths` and capped at 3. `propose_review` rejects checks that deterministic tools (`checks.items`, `rules[]`, `SECRETS`) already cover.
 - **Config ref:** Always loaded from committed `start` (or allowlisted `configRef`), never uncommitted `.peekumi.json`.
 
 ## Sandbox

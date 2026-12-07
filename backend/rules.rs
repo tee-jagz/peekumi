@@ -468,7 +468,7 @@ pub fn parse_reviews(value: &Value) -> Result<Vec<ReviewSpec>> {
         };
         let probe = match item["probe"].as_bool() {
             Some(b) => b,
-            None if item["probe"].is_null() => false,
+            None if item["probe"].is_null() => true,
             _ => bail!("Review layer {id} probe must be a boolean"),
         };
         out.push(ReviewSpec {
@@ -1310,6 +1310,14 @@ mod tests {
         let reviews = parse_reviews(&val["reviews"]).unwrap();
         assert_eq!(reviews.len(), 1);
         assert_eq!(reviews[0].mode, "blocking");
+        assert!(reviews[0].probe, "probe should default to true");
+        let opted_out = parse_reviews(&json!([{
+            "id": "copy",
+            "prompt": "Check doc clarity.",
+            "probe": false
+        }]))
+        .unwrap();
+        assert!(!opted_out[0].probe);
 
         // Reject invalid mode, unknown field, and invalid layer slug
         assert!(parse_reviews(&json!([{"id": "a", "prompt": "x", "mode": "strict"}])).is_err());

@@ -2272,7 +2272,7 @@ pub fn mcp_tools() -> Value {
                     "prompt": {"type": "string", "description": "What an independent read-only reviewer should check on matching changed files."},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional path globs that trigger this review layer."},
                     "mode": {"type": "string", "enum": ["advisory", "blocking"], "description": "advisory (default) or blocking."},
-                    "probe": {"type": "boolean", "description": "When true, lets the independent verifier execute throwaway repro probes inside Peekumi's offline OS sandbox (max 4 probes)."},
+                    "probe": {"type": "boolean", "description": "Defaults to true (allows throwaway repro probes inside Peekumi's offline OS sandbox, max 4 probes). Set false to opt out for read-only reviews."},
                     "reason": {"type": "string"}
                 },
                 "required": ["id", "prompt"],

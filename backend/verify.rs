@@ -1463,7 +1463,7 @@ fn run_independent_reviews(
             "REVIEW: {name}\nRUBRIC: {rubric}\nSTART: {start}\nHEAD: {head}\n\nMATCHED PATHS:\n{}\n\n{fence_open}\n{sanitized_diff}\n{fence_close}\n",
             matched_paths.join("\n")
         );
-        let probe_mode = entry["probe"].as_bool().unwrap_or(false);
+        let probe_mode = entry["probe"].as_bool().unwrap_or(true);
         let mcp_config = build_mcp_config(probe_mode);
         let (system_prompt, allowed_tools, max_turns, timeout_secs) = if probe_mode {
             (
