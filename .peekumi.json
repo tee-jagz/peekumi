@@ -323,8 +323,10 @@
       "cacheKey": ["Cargo.lock", "package-lock.json"]
     },
     "newTests": {
-      "command": ["node", "--test", "{files}"],
-      "timeoutSeconds": 120,
+      "command": ["node", "scripts/run-new-test.mjs", "{files}"],
+      "timeoutSeconds": 300,
+      "loopback": true,
+      "testSupportGlobs": ["test/*-fixture.mjs", "test/*-support.mjs"],
       "paths": [
         "test/cloudflare.test.mjs",
         "test/model.test.mjs",
@@ -332,7 +334,16 @@
         "test/release.test.mjs",
         "test/tunnel.test.mjs",
         "test/ui.test.mjs",
-        "test/workflow-presentation.test.mjs"
+        "test/workflow-presentation.test.mjs",
+        "test/e2e-*.mjs",
+        "test/changes-browser.mjs",
+        "test/edges-browser.mjs",
+        "test/focus-browser.mjs",
+        "test/menu-browser.mjs",
+        "test/navigation-browser.mjs",
+        "test/rules-browser.mjs",
+        "test/uncommitted-browser.mjs",
+        "test/usability-browser.mjs"
       ]
     },
     "items": [
@@ -386,6 +397,34 @@
           "sh",
           "-c",
           "if [ ! -f \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\" ]; then echo 'No cached crates yet: run Prepare and run once (peekumi verify --prepare).' >&2; exit 1; fi; cargo test --locked --offline --config \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\""
+        ],
+        "timeoutSeconds": 300
+      },
+      {
+        "id": "e2e-browser",
+        "name": "Browser E2E",
+        "layer": "e2e",
+        "paths": [
+          "frontend/**",
+          "backend/main.rs",
+          "backend/engine.rs",
+          "backend/relationships.rs",
+          "backend/rules.rs",
+          "test/changes-browser.mjs",
+          "test/uncommitted-browser.mjs",
+          "test/rust-support.mjs"
+        ],
+        "loopback": true,
+        "command": [
+          "sh",
+          "-c",
+          "if [ ! -f \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\" ] || [ ! -d \"$PEEKUMI_VERIFY_CACHE/node_modules\" ]; then echo 'No cached deps yet: run Prepare and run once (peekumi verify --prepare).' >&2; exit 1; fi; ln -sfn \"$PEEKUMI_VERIFY_CACHE/node_modules\" node_modules && cargo build --release --locked --offline --config \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\" && PEEKUMI_BIN=\"$CARGO_TARGET_DIR/release/peekumi\" node test/changes-browser.mjs && PEEKUMI_BIN=\"$CARGO_TARGET_DIR/release/peekumi\" node test/uncommitted-browser.mjs && echo 'PEEKUMI_SIGNAL: 2 browser suites'"
+        ],
+        "artifacts": [
+          "test-results/390-change-parts.png",
+          "test-results/1366-change-parts.png",
+          "test-results/uncommitted-390.png",
+          "test-results/uncommitted-1366.png"
         ],
         "timeoutSeconds": 300
       }

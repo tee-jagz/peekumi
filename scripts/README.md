@@ -21,3 +21,4 @@ Setup agents must tell the owner that Cloudflare makes a public URL. They must g
 
 `install.sh` at the repository root downloads a release archive and verifies its checksum. Then it installs the archive with the `peekumi upgrade` command from that archive.
 - `guide-screenshots.mjs`: Generates again the labelled screenshots and the icon images for the user guide, and the README screenshots. It uses a private, temporary Peekumi instance on this repository. Run `npm run build:rust` before you use this script.
+- `run-new-test.mjs`: Runs one standalone test file for `.peekumi.json` `checks.newTests` fail-to-pass verification — pure unit tests (`*.test.mjs`) via `node --test`, and offline localhost Playwright E2E suites (`*-browser.mjs`, `e2e-*.mjs`) against the sandbox-built Rust binary.

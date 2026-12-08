@@ -4,7 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { createInterface } from "node:readline";
 const root = path.resolve(import.meta.dirname, "..");
-export const RUST_BINARY = path.join(root, "target/release/peekumi");
+export const RUST_BINARY =
+  process.env.PEEKUMI_BIN || path.join(root, "target/release/peekumi");
 export async function startRust(
   directory,
   {
@@ -25,7 +26,7 @@ export async function startRust(
   const state =
     stateDirectory || (await mkdtemp(path.join(os.tmpdir(), "peekumi-rust-")));
   const proc = spawn(
-    path.join(root, "target/release/peekumi"),
+    RUST_BINARY,
     [
       directory,
       "--port",
@@ -95,7 +96,7 @@ export async function startRust(
 }
 export async function rustRpc(directory, stateDirectory, requests) {
   const proc = spawn(
-    path.join(root, "target/release/peekumi"),
+    RUST_BINARY,
     [
       directory,
       "--stdio",
