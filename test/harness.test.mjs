@@ -491,6 +491,14 @@ test("scan_repo (MCP) is read-only and peekumi init bootstraps .peekumi.json, .g
     ),
   );
   await writeFile(path.join(dir, "src/index.ts"), "export const ok = 1;\n");
+  await mkdir(path.join(dir, "api"), { recursive: true });
+  await writeFile(path.join(dir, "api/users.ts"), "export const users = [];\n");
+  await mkdir(path.join(dir, "test"), { recursive: true });
+  await writeFile(path.join(dir, "test/ok.test.mjs"), "import 'node:test';\n");
+  await writeFile(
+    path.join(dir, "playwright.config.ts"),
+    "export default {};\n",
+  );
   // Pre-existing MCP server in .mcp.json must be preserved when init merges peekumi
   await writeFile(
     path.join(dir, ".mcp.json"),
@@ -520,6 +528,15 @@ test("scan_repo (MCP) is read-only and peekumi init bootstraps .peekumi.json, .g
   const checkIds = scanRes.starterConfig.checks.items.map((c) => c.id);
   assert.ok(checkIds.includes("lint"));
   assert.ok(checkIds.includes("unit-tests"));
+  assert.ok(checkIds.includes("e2e-browser"));
+  const e2eItem = scanRes.starterConfig.checks.items.find(
+    (c) => c.id === "e2e-browser",
+  );
+  assert.equal(e2eItem.loopback, true);
+  assert.equal(e2eItem.layer, "e2e");
+  const reviewIds = scanRes.starterConfig.reviews.map((r) => r.id);
+  assert.ok(reviewIds.includes("security-auth"));
+  assert.ok(reviewIds.includes("test-intent"));
 
   // 2. peekumi init --dry-run writes nothing
   const dry = runCli([

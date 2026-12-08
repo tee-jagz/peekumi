@@ -1979,8 +1979,36 @@ fn collect_diff(
 /// Classifies base-overlay failure output as compile/import/syntax/collection/setup error (`true`)
 /// rather than a genuine test assertion failure (`false`).
 fn is_inconclusive_base_failure(output: &str) -> bool {
-    const MARKERS: &[&str] = &[
+    const HARD_COLLECTION_OR_COMPILE: &[&str] = &[
         "SyntaxError",
+        "error[E",
+        "could not compile",
+        "ERROR collecting",
+        "CollectionError",
+        "command not found",
+    ];
+    if HARD_COLLECTION_OR_COMPILE
+        .iter()
+        .any(|m| output.contains(m))
+    {
+        return true;
+    }
+    // If a real behavioral assertion or Playwright expectation ran and failed, treat it as genuine
+    // fail-to-pass proof even if app/server logs also mention missing files or TypeErrors on base.
+    const ASSERTION_MARKERS: &[&str] = &[
+        "AssertionError",
+        "ERR_ASSERTION",
+        "AssertionFailed",
+        "TimeoutError: locator.",
+        "locator.waitFor:",
+        "expect(locator)",
+        "expect(received)",
+        "panicked at",
+    ];
+    if ASSERTION_MARKERS.iter().any(|m| output.contains(m)) {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
         "ImportError",
         "ModuleNotFoundError",
         "ERR_MODULE_NOT_FOUND",
@@ -1989,12 +2017,7 @@ fn is_inconclusive_base_failure(output: &str) -> bool {
         "NameError",
         "ReferenceError",
         "TypeError: Cannot read",
-        "error[E",
-        "could not compile",
-        "ERROR collecting",
-        "CollectionError",
         "No such file or directory",
-        "command not found",
         "ENOENT",
     ];
     MARKERS.iter().any(|m| output.contains(m))
@@ -3555,6 +3578,12 @@ mod tests {
         ));
         assert!(!is_inconclusive_base_failure(
             "AssertionError: expected 10 to equal 20"
+        ));
+        assert!(!is_inconclusive_base_failure(
+            "FileNotFoundError: [Errno 2] No such file or directory: 'static/beta.html'\nAssertionError: assert 404 == 200"
+        ));
+        assert!(!is_inconclusive_base_failure(
+            "TypeError: Cannot read properties of null\nTimeoutError: locator.waitFor: Timeout 5000ms exceeded."
         ));
 
         // Phase 3 owner acceptance check allows sandboxed commands and hashes deterministically

@@ -1015,8 +1015,24 @@ fn claude_settings_has_hook(repo: &Path) -> bool {
 fn build_starter_config(repo: &Path, scan: &Value) -> Value {
     let mut groups = serde_json::Map::new();
     for dir in [
-        "src", "app", "backend", "frontend", "server", "client", "web", "api", "lib", "pkg", "cmd",
-        "scripts", "test", "tests",
+        "src",
+        "app",
+        "backend",
+        "frontend",
+        "server",
+        "client",
+        "web",
+        "api",
+        "auth",
+        "routes",
+        "middleware",
+        "static",
+        "lib",
+        "pkg",
+        "cmd",
+        "scripts",
+        "test",
+        "tests",
     ] {
         if repo.join(dir).is_dir() {
             groups.insert(dir.to_string(), json!([format!("{dir}/**")]));
@@ -1031,6 +1047,9 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
     if let Ok(raw) = std::fs::read_to_string(repo.join("package.json"))
         && let Ok(pkg) = serde_json::from_str::<Value>(&raw)
     {
+        let deps_have = |name: &str| {
+            pkg["dependencies"].get(name).is_some() || pkg["devDependencies"].get(name).is_some()
+        };
         let has_deps = pkg["dependencies"]
             .as_object()
             .is_some_and(|m| !m.is_empty())
@@ -1062,10 +1081,20 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
             }
         }
         if let Some(scripts) = pkg["scripts"].as_object() {
+            if scripts.contains_key("format:check") {
+                items.push(json!({
+                    "id": "format",
+                    "name": "Format check",
+                    "layer": "lint",
+                    "command": ["npm", "run", "format:check"],
+                    "timeoutSeconds": 120,
+                }));
+            }
             if scripts.contains_key("lint") {
                 items.push(json!({
                     "id": "lint",
                     "name": "Lint",
+                    "layer": "lint",
                     "command": ["npm", "run", "lint"],
                     "timeoutSeconds": 120,
                 }));
@@ -1074,6 +1103,7 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
                 items.push(json!({
                     "id": "typecheck",
                     "name": "Typecheck",
+                    "layer": "typecheck",
                     "command": ["npm", "run", "typecheck"],
                     "timeoutSeconds": 120,
                 }));
@@ -1081,6 +1111,7 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
                 items.push(json!({
                     "id": "typecheck",
                     "name": "TypeScript check",
+                    "layer": "typecheck",
                     "command": ["npx", "--no-install", "tsc", "--noEmit"],
                     "timeoutSeconds": 120,
                 }));
@@ -1091,6 +1122,7 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
                 items.push(json!({
                     "id": "unit-tests",
                     "name": "Tests",
+                    "layer": "tests",
                     "command": ["npm", "test"],
                     "timeoutSeconds": 180,
                 }));
@@ -1111,6 +1143,49 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
                     }));
                 }
             }
+            let has_playwright = deps_have("@playwright/test")
+                || deps_have("playwright")
+                || [
+                    "playwright.config.ts",
+                    "playwright.config.js",
+                    "playwright.config.mjs",
+                ]
+                .iter()
+                .any(|f| repo.join(f).is_file());
+            if has_playwright || scripts.contains_key("test:e2e") {
+                let e2e_cmd = if scripts.contains_key("test:e2e") {
+                    json!(["npm", "run", "test:e2e"])
+                } else {
+                    json!(["npx", "--no-install", "playwright", "test"])
+                };
+                let e2e_paths: Vec<String> = [
+                    "frontend",
+                    "web",
+                    "client",
+                    "static",
+                    "src",
+                    "app",
+                    "api",
+                    "e2e",
+                    "tests/e2e",
+                ]
+                .into_iter()
+                .filter(|d| repo.join(d).is_dir())
+                .map(|d| format!("{d}/**"))
+                .collect();
+                let mut e2e_item = json!({
+                    "id": "e2e-browser",
+                    "name": "Browser E2E",
+                    "layer": "e2e",
+                    "command": e2e_cmd,
+                    "loopback": true,
+                    "timeoutSeconds": 300,
+                });
+                if !e2e_paths.is_empty() {
+                    e2e_item["paths"] = json!(e2e_paths);
+                }
+                items.push(e2e_item);
+            }
         }
     }
 
@@ -1119,15 +1194,31 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
         items.push(json!({
             "id": "rust-fmt",
             "name": "Rust format",
+            "layer": "lint",
             "command": ["cargo", "fmt", "--check"],
             "timeoutSeconds": 60,
         }));
         items.push(json!({
+            "id": "rust-clippy",
+            "name": "Rust clippy",
+            "layer": "lint",
+            "command": ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
+            "timeoutSeconds": 300,
+        }));
+        items.push(json!({
             "id": "rust-tests",
             "name": "Rust unit tests",
+            "layer": "tests",
             "command": ["cargo", "test", "--locked"],
             "timeoutSeconds": 300,
         }));
+        if prepare.is_none() && repo.join("Cargo.lock").is_file() {
+            prepare = Some(json!({
+                "command": ["sh", "-c", "cargo vendor --locked \"$PEEKUMI_VERIFY_CACHE/vendor\" > \"$PEEKUMI_VERIFY_CACHE/cargo-config.toml\""],
+                "timeoutSeconds": 300,
+                "cacheKey": ["Cargo.lock"],
+            }));
+        }
     }
 
     // 3. Python (pyproject.toml / pytest.ini / requirements.txt)
@@ -1136,24 +1227,87 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
             .any(|e| e.as_str().unwrap_or("").starts_with("Python"))
     });
     if has_py {
-        if repo.join("ruff.toml").is_file() || repo.join(".ruff.toml").is_file() {
+        let pyproject = std::fs::read_to_string(repo.join("pyproject.toml")).unwrap_or_default();
+        let reqs = std::fs::read_to_string(repo.join("requirements.txt")).unwrap_or_default();
+        let reqs_dev =
+            std::fs::read_to_string(repo.join("requirements-dev.txt")).unwrap_or_default();
+        let py_manifests = format!("{pyproject}\n{reqs}\n{reqs_dev}");
+        if repo.join("ruff.toml").is_file()
+            || repo.join(".ruff.toml").is_file()
+            || pyproject.contains("[tool.ruff]")
+            || py_manifests.contains("ruff")
+        {
             items.push(json!({
                 "id": "python-lint",
                 "name": "Ruff lint",
+                "layer": "lint",
                 "command": ["ruff", "check", "."],
                 "timeoutSeconds": 60,
+            }));
+        }
+        if repo.join("mypy.ini").is_file() || pyproject.contains("[tool.mypy]") {
+            items.push(json!({
+                "id": "python-typecheck",
+                "name": "Mypy typecheck",
+                "layer": "typecheck",
+                "command": ["mypy", "."],
+                "timeoutSeconds": 120,
+            }));
+        } else if repo.join("pyrightconfig.json").is_file() || pyproject.contains("[tool.pyright]")
+        {
+            items.push(json!({
+                "id": "python-typecheck",
+                "name": "Pyright typecheck",
+                "layer": "typecheck",
+                "command": ["pyright"],
+                "timeoutSeconds": 120,
             }));
         }
         if scan["testFiles"].as_u64().unwrap_or(0) > 0
             || repo.join("pytest.ini").is_file()
             || repo.join("pyproject.toml").is_file()
         {
-            items.push(json!({
-                "id": "python-tests",
-                "name": "Python tests",
-                "command": ["pytest", "-q"],
-                "timeoutSeconds": 180,
-            }));
+            let has_pytest_cov = py_manifests.contains("pytest-cov");
+            let mut py_test = if has_pytest_cov {
+                json!({
+                    "id": "python-tests",
+                    "name": "Python tests",
+                    "layer": "tests",
+                    "command": ["pytest", "-q", "--cov=.", "--cov-report=lcov:coverage/lcov.info"],
+                    "coverage": "coverage/lcov.info",
+                    "timeoutSeconds": 180,
+                })
+            } else {
+                json!({
+                    "id": "python-tests",
+                    "name": "Python tests",
+                    "layer": "tests",
+                    "command": ["pytest", "-q"],
+                    "timeoutSeconds": 180,
+                })
+            };
+            if repo.join("tests/e2e").is_dir() && py_manifests.contains("playwright") {
+                py_test["command"] = if has_pytest_cov {
+                    json!([
+                        "pytest",
+                        "-q",
+                        "--ignore=tests/e2e",
+                        "--cov=.",
+                        "--cov-report=lcov:coverage/lcov.info"
+                    ])
+                } else {
+                    json!(["pytest", "-q", "--ignore=tests/e2e"])
+                };
+                items.push(json!({
+                    "id": "python-e2e",
+                    "name": "Browser E2E",
+                    "layer": "e2e",
+                    "command": ["pytest", "-q", "tests/e2e"],
+                    "loopback": true,
+                    "timeoutSeconds": 300,
+                }));
+            }
+            items.push(py_test);
             if new_tests.is_none() {
                 new_tests = Some(json!({
                     "command": ["pytest", "-q", "{files}"],
@@ -1168,8 +1322,51 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
         items.push(json!({
             "id": "go-tests",
             "name": "Go tests",
+            "layer": "tests",
             "command": ["go", "test", "./..."],
             "timeoutSeconds": 180,
+        }));
+    }
+
+    // 5. Scoped semantic agent reviews (batteries-included; probe enabled by default).
+    let mut starter_reviews: Vec<Value> = Vec::new();
+    let sensitive_paths: Vec<String> = [
+        "api",
+        "auth",
+        "routes",
+        "middleware",
+        "security",
+        "app/api",
+        "src/api",
+        "src/auth",
+        "server",
+        "backend",
+    ]
+    .into_iter()
+    .filter(|d| repo.join(d).is_dir())
+    .map(|d| format!("{d}/**"))
+    .collect();
+    if !sensitive_paths.is_empty() {
+        starter_reviews.push(json!({
+            "id": "security-auth",
+            "name": "Security & auth",
+            "paths": sensitive_paths,
+            "prompt": "Check only security and trust boundaries static tools cannot prove: missing auth or tenant isolation checks, injection, unsafe file or command handling, or privilege bypasses.",
+            "mode": "blocking",
+        }));
+    }
+    let test_paths: Vec<String> = ["test", "tests"]
+        .into_iter()
+        .filter(|d| repo.join(d).is_dir())
+        .map(|d| format!("{d}/**"))
+        .collect();
+    if !test_paths.is_empty() {
+        starter_reviews.push(json!({
+            "id": "test-intent",
+            "name": "Test intent",
+            "paths": test_paths,
+            "prompt": "Check only whether edited tests genuinely prove the changed behavior: flag mocks that hide bugs, tautological assertions, or weakened expectations.",
+            "mode": "advisory",
         }));
     }
 
@@ -1189,6 +1386,12 @@ fn build_starter_config(repo: &Path, scan: &Value) -> Value {
         // Only embed checks if they pass the exact same strict validator used at runtime.
         if rules::parse_checks(&checks).is_ok() {
             cfg["checks"] = checks;
+        }
+    }
+    if !starter_reviews.is_empty() {
+        let reviews_val = Value::Array(starter_reviews);
+        if rules::parse_reviews(&reviews_val).is_ok() {
+            cfg["reviews"] = reviews_val;
         }
     }
     cfg
@@ -1364,12 +1567,15 @@ fn check_signal(check: &Value) -> (String, Option<String>) {
         return ("passed base".into(), None);
     }
     if obs == "inconclusive" {
-        let hint = match check["detail"].as_str().unwrap_or("") {
-            d if d.contains("Timed out") => "passed head; base timed out",
-            d if d.contains("archive") => "could not overlay start commit",
-            _ => "passed head; base import/setup error",
-        };
-        return ("inconclusive".into(), Some(hint.into()));
+        let hint = first_error_snippet(out).unwrap_or_else(|| {
+            match check["detail"].as_str().unwrap_or("") {
+                d if d.contains("Timed out") => "passed head; base timed out",
+                d if d.contains("archive") => "could not overlay start commit",
+                _ => "passed head; base import/setup error",
+            }
+            .to_string()
+        });
+        return ("inconclusive".into(), Some(hint));
     }
     if obs == "fail_to_pass" {
         return ("fail->pass".into(), None);
@@ -2555,17 +2761,18 @@ impl Harness {
                 let text = format!(
                     "You are proactively setting up complete Peekumi verification for this repository so the user does not have to configure checks by hand.\n\n\
                      {goal_line}\
-                     ## Step-by-step setup\n\
-                     1. Review the repository scan below, plus manifests and CI workflows (`.github/workflows/*`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`).\n\
-                     2. Design a complete, offline-sandbox-safe `.peekumi.json`:\n\
+                     ## Step-by-step setup (batteries-included by default)\n\
+                     1. Review the repository scan below, existing `.peekumi.json` (if upgrading), manifests, and CI workflows (`.github/workflows/*`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`).\n\
+                     2. Enable ALL applicable offline-sandbox-safe layers in one pass (let the owner opt out rather than asking them to remember each layer):\n\
                         - `checks.prepare`: cache offline dependencies (`node_modules`, `cargo vendor`, Python venv) keyed by lockfiles (`cacheKey`).\n\
-                        - `checks.items`: cover formatting, linting, typechecking, unit tests, and security/static tools already used in the repo. Tag each item with `layer` (`lint`, `typecheck`, `tests`, `security`, `architecture`, `custom`).\n\
+                        - `checks.items`: formatting, linting, typechecking, unit tests, and security/static tools already used in the repo. Tag each item with `layer` (`lint`, `typecheck`, `tests`, `e2e`, `security`, `architecture`, `custom`).\n\
                         - Enable LCOV `coverage` on test checks where supported (Python `pytest --cov`, Node `--experimental-test-coverage --test-reporter=lcov`, Vitest/Jest lcov, Rust llvm-cov) so CRAP risk works automatically.\n\
-                        - Configure `checks.newTests` (`{{files}}`, optional `paths` for pure unit tests, optional `loopback: true` for offline localhost/browser E2E fail-to-pass).\n\
-                        - Exclude checks requiring live external DBs/Docker/internet and explain why clearly (offline localhost/Playwright E2E works with `loopback: true`).\n\
-                     3. Run the 8-principle architecture rule audit (invite user input on key boundaries, trial candidates with `propose_rule`) so `.peekumi.json` starts with meaningful anti-rot rules, not an empty `rules: []`.\n\
-                     4. Optionally ask if any sensitive paths (e.g. `api/**`, `migrations/**`, `auth/**`) should get a scoped semantic `reviews` layer (`propose_review`).\n\
-                     5. Present the proposed `.peekumi.json` in plain English for explicit owner confirmation & commit, then run `peekumi verify --prepare` (if `prepare` exists) and `verify_all`.\n\n\
+                        - Configure `checks.newTests` (`{{files}}`, optional `paths`, optional `loopback: true` for offline browser/localhost E2E fail-to-pass).\n\
+                        - If Playwright or local HTTP E2E tests exist, add a scoped `e2e` check with `loopback: true` and `artifacts` (still zero internet).\n\
+                        - Exclude checks requiring live external DBs/Docker/internet and explain why clearly.\n\
+                     3. Run the 8-principle architecture rule audit (trial candidates with `propose_rule`) so `.peekumi.json` starts with meaningful anti-rot rules, not an empty `rules: []`.\n\
+                     4. Wire scoped `reviews[]` by default (`security-auth` blocking on `api/**`/`auth/**`/`routes/**`/`backend/**` if present; `test-intent` advisory on `test/**`/`tests/**`). Note that `probe` defaults to enabled (offline sandbox repro probes); use `\"probe\": \"required\"` for high-stakes blocking gates or `\"probe\": false` to opt out.\n\
+                     5. Present the proposed `.peekumi.json` (highlighting anything enabled by default so the owner can opt out) for explicit owner confirmation & commit, then run `peekumi verify --prepare` (if `prepare` exists) and `verify_all`.\n\n\
                      ## Repository scan\n\
                      ```json\n{scan}\n```"
                 );
@@ -3661,7 +3868,7 @@ mod tests {
         assert!(inc_text.contains("~ proactive_agent"), "{inc_text}");
         assert!(!inc_text.contains("✗ proactive_agent"), "{inc_text}");
         assert!(
-            inc_text.contains("└ passed head; base import/setup error"),
+            inc_text.contains("└ ModuleNotFoundError: No module"),
             "{inc_text}"
         );
 
