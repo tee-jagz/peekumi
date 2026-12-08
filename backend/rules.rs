@@ -45,6 +45,7 @@ pub struct NewTestSpec {
     pub timeout_seconds: u64,
     pub paths: Vec<String>,
     pub test_support_globs: Vec<String>,
+    pub loopback: bool,
 }
 /// Owner-authored shell-free acceptance check bound into `approvalRecord`.
 #[derive(Clone, Debug)]
@@ -52,6 +53,7 @@ pub struct AcceptanceSpec {
     pub command: Vec<String>,
     pub expect_fail_on_start: bool,
     pub timeout_seconds: u64,
+    pub loopback: bool,
     pub command_hash: String,
 }
 /// One verification check command.
@@ -67,6 +69,7 @@ pub struct CheckSpec {
     pub paths: Vec<String>,
     pub artifacts: Vec<String>,
     pub coverage: Option<String>,
+    pub loopback: bool,
     pub env: BTreeMap<String, String>,
 }
 /// One scoped semantic agent review / verification layer (separate from deterministic checks).
@@ -180,8 +183,9 @@ pub fn parse_acceptance(value: &Value) -> Result<AcceptanceSpec> {
         .as_object()
         .context("Acceptance check must be an object")?;
     ensure!(
-        obj.keys()
-            .all(|k| ["command", "expectFailOnStart", "timeoutSeconds"].contains(&k.as_str())),
+        obj.keys().all(|k| {
+            ["command", "expectFailOnStart", "timeoutSeconds", "loopback"].contains(&k.as_str())
+        }),
         "Unknown acceptance check field"
     );
     let command = command_argv(&value["command"], "acceptance.command")?;
@@ -190,16 +194,23 @@ pub fn parse_acceptance(value: &Value) -> Result<AcceptanceSpec> {
         Some(Value::Bool(b)) => *b,
         _ => bail!("acceptance.expectFailOnStart must be a boolean"),
     };
+    let loopback = match value.get("loopback") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => bail!("acceptance.loopback must be a boolean"),
+    };
     let timeout_seconds = timeout_value(&value["timeoutSeconds"], DEFAULT_CHECK_TIMEOUT_SECS)?;
     let canonical = serde_json::to_string(&json!({
         "command": command,
         "expectFailOnStart": expect_fail_on_start,
+        "loopback": loopback,
     }))?;
     let command_hash = crate::hash::hash(canonical.as_bytes());
     Ok(AcceptanceSpec {
         command,
         expect_fail_on_start,
         timeout_seconds,
+        loopback,
         command_hash,
     })
 }
@@ -284,7 +295,14 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             .context("checks.newTests must be an object")?;
         ensure!(
             nobj.keys().all(|k| {
-                ["command", "timeoutSeconds", "paths", "testSupportGlobs"].contains(&k.as_str())
+                [
+                    "command",
+                    "timeoutSeconds",
+                    "paths",
+                    "testSupportGlobs",
+                    "loopback",
+                ]
+                .contains(&k.as_str())
             }),
             "Unknown checks.newTests field"
         );
@@ -293,6 +311,11 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             command.iter().any(|a| a == "{files}"),
             "checks.newTests.command must contain a literal \"{{files}}\" argument"
         );
+        let loopback = match nt.get("loopback") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            _ => bail!("checks.newTests.loopback must be a boolean"),
+        };
         Some(NewTestSpec {
             command,
             timeout_seconds: timeout_value(&nt["timeoutSeconds"], DEFAULT_CHECK_TIMEOUT_SECS)?,
@@ -302,6 +325,7 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
                 "checks.newTests.testSupportGlobs",
                 32,
             )?,
+            loopback,
         })
     } else {
         None
@@ -329,6 +353,7 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
                 "paths",
                 "artifacts",
                 "coverage",
+                "loopback",
                 "env"
             ]
             .contains(&k.as_str())),
@@ -383,6 +408,11 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             Some(s) => Some(relative_path(s, "check coverage")?),
             _ => bail!("Check {id} coverage must be a relative path"),
         };
+        let loopback = match item.get("loopback") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            _ => bail!("Check {id} loopback must be a boolean"),
+        };
         let mut env = BTreeMap::new();
         if let Some(map) = item.get("env").filter(|v| !v.is_null()) {
             let eobj = map
@@ -409,6 +439,7 @@ pub fn parse_checks(value: &Value) -> Result<ChecksConfig> {
             paths,
             artifacts,
             coverage,
+            loopback,
             env,
         });
     }

@@ -448,8 +448,9 @@ fn sbpl_escape(path: &Path) -> String {
 }
 
 /// Builds a strict macOS Seatbelt profile.
-/// Check phase denies network and mounts cache read-only; prepare phase allows network and
-/// writes only to the private copy and prepare cache.
+/// Check phase denies network (with optional localhost-only loopback for offline E2E checks)
+/// and mounts cache read-only; prepare phase allows network and writes only to the private
+/// copy and prepare cache.
 #[cfg(target_os = "macos")]
 #[allow(clippy::too_many_arguments)]
 fn seatbelt_profile(
@@ -461,6 +462,7 @@ fn seatbelt_profile(
     state: &Path,
     real_home: Option<&Path>,
     prepare: bool,
+    loopback: bool,
 ) -> String {
     let mut profile = String::from(
         "(version 1)\n\
@@ -470,8 +472,30 @@ fn seatbelt_profile(
          (allow mach-lookup)\n\
          (allow ipc-posix-shm)\n\
          (allow signal (target same-sandbox))\n\
-         (allow file-read-metadata)\n\
-         (allow file-read*\n\
+         (allow file-read-metadata)\n",
+    );
+    if !prepare && loopback {
+        // Headless browsers (Playwright/Chromium/WebKit/Firefox) register scoped Mach ports and
+        // open GPU/display surface IOKit user clients on macOS (never unrestricted `iokit-open`).
+        profile.push_str(
+            "(allow mach-register\n\
+               (global-name-prefix \"org.chromium.\")\n\
+               (global-name-prefix \"com.google.Chrome.\")\n\
+               (global-name-prefix \"org.mozilla.\")\n\
+               (global-name-prefix \"com.apple.WebKit.\"))\n\
+             (allow iokit-open\n\
+               (iokit-user-client-class \"IOSurfaceRootUserClient\")\n\
+               (iokit-user-client-class \"RootDomainUserClient\")\n\
+               (iokit-user-client-class \"IOFramebufferSharedUserClient\")\n\
+               (iokit-user-client-class \"IOAccelerator\")\n\
+               (iokit-user-client-class \"AGXDeviceUserClient\")\n\
+               (iokit-user-client-class \"IGAccelDevice\")\n\
+               (iokit-user-client-class \"nvDevice\")\n\
+               (iokit-user-client-class \"AMDRadeonX6000_AMDAccelDevice\"))\n",
+        );
+    }
+    profile.push_str(
+        "(allow file-read*\n\
            (literal \"/\")\n\
            (literal \"/etc\")\n\
            (literal \"/var\")\n\
@@ -520,6 +544,14 @@ fn seatbelt_profile(
             let candidate = rh.join(sub);
             if candidate.exists() {
                 profile.push_str(&format!("  (subpath \"{}\")\n", sbpl_escape(&candidate)));
+            }
+        }
+        if !prepare && loopback {
+            for sub in ["Library/Caches/ms-playwright", ".cache/ms-playwright"] {
+                let candidate = rh.join(sub);
+                if candidate.exists() {
+                    profile.push_str(&format!("  (subpath \"{}\")\n", sbpl_escape(&candidate)));
+                }
             }
         }
     }
@@ -577,6 +609,23 @@ fn seatbelt_profile(
 
     if prepare {
         profile.push_str("(allow network*)\n");
+    } else if loopback {
+        // Explicit opt-in for offline local-only E2E: allow localhost TCP and private tmp/home
+        // unix sockets while denying all external/internet traffic and host unix sockets.
+        profile.push_str("(deny network*)\n");
+        profile.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
+        profile.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
+        profile.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
+        profile.push_str(&format!(
+            "(allow network-bind (local unix-socket (subpath \"{}\")) (local unix-socket (subpath \"{}\")))\n",
+            sbpl_escape(tmp),
+            sbpl_escape(home),
+        ));
+        profile.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (subpath \"{}\")) (remote unix-socket (subpath \"{}\")))\n",
+            sbpl_escape(tmp),
+            sbpl_escape(home),
+        ));
     } else {
         profile.push_str("(deny network*)\n");
     }
@@ -661,6 +710,7 @@ fn run_sandboxed(
     extra_env: &BTreeMap<String, String>,
     timeout_secs: u64,
     prepare: bool,
+    loopback: bool,
 ) -> ExecOutcome {
     let started = Instant::now();
     let real_home = std::env::var_os("HOME")
@@ -707,6 +757,7 @@ fn run_sandboxed(
             state,
             real_home.as_deref(),
             prepare,
+            loopback,
         );
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p").arg(profile).arg("--").args(argv);
@@ -768,6 +819,16 @@ fn run_sandboxed(
                     c.arg("--ro-bind").arg(&p).arg(&p);
                 }
             }
+            if !prepare && loopback {
+                let pw = rh.join(".cache/ms-playwright");
+                if pw.is_dir() {
+                    c.arg("--ro-bind").arg(&pw).arg(&pw);
+                }
+            }
+        }
+        if !prepare && loopback {
+            // Private per-run /dev/shm for headless browser rendering (never touches host /dev/shm).
+            c.arg("--tmpfs").arg("/dev/shm");
         }
         if let Some(cache_dir) = cache {
             c.arg(if prepare { "--bind" } else { "--ro-bind" })
@@ -775,6 +836,7 @@ fn run_sandboxed(
                 .arg(cache_dir);
         }
         if !prepare {
+            // `--unshare-net` gives an isolated namespace with private `lo` (zero internet, zero host localhost).
             c.arg("--unshare-net");
         }
         c.arg("--").args(argv);
@@ -819,6 +881,22 @@ fn run_sandboxed(
         let rustup = rh.join(".rustup");
         if rustup.is_dir() {
             cmd.env("RUSTUP_HOME", rustup);
+        }
+    }
+    if !prepare && loopback && !extra_env.contains_key("PLAYWRIGHT_BROWSERS_PATH") {
+        let cached_pw = cache
+            .map(|c| c.join("ms-playwright"))
+            .filter(|p| p.is_dir());
+        let host_pw = real_home.as_ref().and_then(|rh| {
+            [
+                rh.join("Library/Caches/ms-playwright"),
+                rh.join(".cache/ms-playwright"),
+            ]
+            .into_iter()
+            .find(|p| p.is_dir())
+        });
+        if let Some(pw_dir) = cached_pw.or(host_pw) {
+            cmd.env("PLAYWRIGHT_BROWSERS_PATH", pw_dir);
         }
     }
     for (k, v) in extra_env {
@@ -1200,6 +1278,7 @@ pub fn run_probe_in_sandbox(
         state,
         &env,
         timeout,
+        false,
         false,
     );
     let tail_output: String = if out.output.len() > 8192 {
@@ -2483,6 +2562,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
                 &BTreeMap::new(),
                 prep.timeout_seconds,
                 true,
+                false,
             );
             if let Some(reason) = out.sandbox_blocked {
                 let rec = blocked_record(id, &repo, &start, &head, req, started_at, reason);
@@ -2521,7 +2601,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
                     "configSource": config_source,
                     "configChanged": config_changed,
                     "manifestsChanged": manifests_changed,
-                    "sandbox": sandbox_info(false, true),
+                    "sandbox": sandbox_info(false, true, false),
                     "limits": {"outputTailBytes": OUTPUT_TAIL_BYTES, "notes": notes},
                     "checks": [],
                     "startedAt": started_at,
@@ -2629,6 +2709,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             &check.env,
             check.timeout_seconds,
             false,
+            check.loopback,
         );
         if let Some(reason) = out.sandbox_blocked {
             sandbox_failure = Some(reason);
@@ -2682,6 +2763,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
             "output": out.output,
             "outputBytes": out.output_bytes,
             "outputTruncated": out.output_truncated,
+            "loopback": check.loopback,
             "artifacts": artifacts,
         }));
     }
@@ -2812,6 +2894,14 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         run_independent_reviews(&repo, &state, &head_env, &start, &head, &mut review_records);
     }
 
+    let loopback_used = check_records.iter().any(|c| c["loopback"] == true);
+    #[cfg(target_os = "macos")]
+    if loopback_used {
+        notes.push(
+            "Loopback opt-in enabled: macOS Seatbelt shares host localhost (no network namespaces); external internet remains denied."
+                .into(),
+        );
+    }
     let record = json!({
         "id": id,
         "repo": repo,
@@ -2853,7 +2943,7 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
         "configSource": config_source,
         "configChanged": config_changed,
         "manifestsChanged": manifests_changed,
-        "sandbox": sandbox_info(cache_dir_canon.is_some(), req.prepare),
+        "sandbox": sandbox_info(cache_dir_canon.is_some(), req.prepare, loopback_used),
         "limits": {
             "outputTailBytes": OUTPUT_TAIL_BYTES,
             "notes": notes,
@@ -2866,10 +2956,21 @@ fn run_with_id(id: &str, req: &Request) -> Result<Value> {
     Ok(record)
 }
 
-fn sandbox_info(has_cache: bool, prepared: bool) -> Value {
+fn sandbox_info(has_cache: bool, prepared: bool, loopback_used: bool) -> Value {
+    let loopback_scope = if !loopback_used {
+        Value::Null
+    } else if cfg!(target_os = "linux") {
+        json!("linux_isolated_netns")
+    } else if cfg!(target_os = "macos") {
+        json!("macos_host_localhost")
+    } else {
+        Value::Null
+    };
     json!({
         "engine": sandbox_engine_name(),
         "network": "denied",
+        "loopback": if loopback_used { "opt_in" } else { "denied" },
+        "loopbackScope": loopback_scope,
         "prepareNetwork": if prepared { "allowed" } else { "not_run" },
         "readOnlyCache": has_cache,
         "cleanEnv": true,
@@ -2908,7 +3009,7 @@ fn blocked_record(
         },
         "configChanged": false,
         "manifestsChanged": false,
-        "sandbox": sandbox_info(false, req.prepare),
+        "sandbox": sandbox_info(false, req.prepare, false),
         "limits": {"outputTailBytes": OUTPUT_TAIL_BYTES, "notes": []},
         "checks": [],
         "startedAt": started_at,
@@ -2998,6 +3099,7 @@ fn run_standalone_fail_to_pass(
             &BTreeMap::new(),
             nt.timeout_seconds,
             false,
+            nt.loopback,
         );
         if let Some(reason) = base_out.sandbox_blocked {
             *sandbox_failure = Some(reason);
@@ -3032,6 +3134,7 @@ fn run_standalone_fail_to_pass(
             &BTreeMap::new(),
             nt.timeout_seconds,
             false,
+            nt.loopback,
         );
         if let Some(reason) = head_out.sandbox_blocked {
             *sandbox_failure = Some(reason);
@@ -3099,6 +3202,7 @@ fn run_standalone_fail_to_pass(
             "headExitCode": head_out.exit_code,
             "durationMs": base_out.duration_ms + head_out.duration_ms,
             "output": if observed == "failed" { head_out.output } else { base_out.output },
+            "loopback": nt.loopback,
             "artifacts": [],
         }));
     }
@@ -3141,6 +3245,7 @@ fn run_owner_acceptance(
                 &BTreeMap::new(),
                 acc.timeout_seconds,
                 false,
+                acc.loopback,
             );
             if let Some(reason) = bout.sandbox_blocked {
                 *sandbox_failure = Some(reason);
@@ -3165,6 +3270,7 @@ fn run_owner_acceptance(
         &BTreeMap::new(),
         acc.timeout_seconds,
         false,
+        acc.loopback,
     );
     if let Some(reason) = out.sandbox_blocked {
         *sandbox_failure = Some(reason);
@@ -3208,6 +3314,7 @@ fn run_owner_acceptance(
         "durationMs": out.duration_ms,
         "timedOut": out.timed_out,
         "output": out.output,
+        "loopback": acc.loopback,
         "artifacts": [],
     });
     check_records.push(item.clone());
@@ -3463,6 +3570,30 @@ mod tests {
         }))
         .unwrap();
         assert_ne!(a1.command_hash, a2.command_hash);
+        let a3 = crate::rules::parse_acceptance(&json!({
+            "command": ["python3", "-c", "assert 1 == 1"],
+            "expectFailOnStart": false,
+            "loopback": true
+        }))
+        .unwrap();
+        assert!(a3.loopback);
+        assert!(!a2.loopback);
+        assert_ne!(a2.command_hash, a3.command_hash);
+
+        // `loopback` validates strictly as boolean on checks.items and checks.newTests
+        let cfg = parse_checks(&json!({
+            "newTests": {"command": ["node", "--test", "{files}"], "loopback": true},
+            "items": [{"id": "e2e", "command": ["node", "e2e.mjs"], "loopback": true}]
+        }))
+        .unwrap();
+        assert!(cfg.new_tests.unwrap().loopback);
+        assert!(cfg.items[0].loopback);
+        assert!(
+            parse_checks(&json!({
+                "items": [{"id": "bad", "command": ["true"], "loopback": "yes"}]
+            }))
+            .is_err()
+        );
     }
 
     #[test]

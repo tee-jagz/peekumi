@@ -128,7 +128,8 @@ receipt: v96a8ae34ea504a
 ```
 
 - **Custom check layers:** Set `layer` on any `checks.items` entry. Print `PEEKUMI_SIGNAL: <text>` to stdout to set its receipt summary.
-- **`newTests`:** Overlays added/edited test files onto `start` (must fail) and `head` (must pass). Optional `paths` filters to sandbox-safe tests.
+- **`newTests`:** Overlays added/edited test files onto `start` (must fail) and `head` (must pass). Optional `paths` filters tests; optional `"loopback": true` enables offline localhost/browser E2E fail-to-pass.
+- **Offline browser / localhost E2E (`"loopback": true`):** Optional per-check flag on `checks.items`, `checks.newTests`, or `acceptance` (default `false`, loaded only from committed `start`). Allows `localhost` sockets and read-only Playwright browser cache while keeping outbound internet, `.git`, checkout, and credentials denied (Linux isolates `localhost` in its own network namespace; macOS Seatbelt shares host `localhost` because macOS has no network namespaces).
 - **`reviews`:** Runs automatically when `paths` match changed files via Peekumi's zero-tool independent verifier (`source: "independent"`) with server-locked `graph_lookup` (pinned to `start..head`) and `run_sandbox_probe` (max 4 offline Seatbelt/bwrap probes, 60s timeout, no network, no `.git`). `probe` accepts `true` (default, optional sandbox probes), `"required"` (a server-logged failing probe is required to `fail`; unproved `fail` verdicts downgrade server-side to `warn` / `unproved` and LLM self-reported probe fields are stripped), or `false` (read-only opt-out). Pass `--no-reviews` (`run_reviews: false` in MCP) to skip automatic execution, or attach externally via `record_review` (`source: "recorded"`). Findings are grounded strictly to `matchedPaths` and capped at 3. `propose_review` rejects checks that deterministic tools (`checks.items`, `rules[]`, `SECRETS`) already cover.
 - **Config ref:** Always loaded from committed `start` (or allowlisted `configRef`), never uncommitted `.peekumi.json`.
 
@@ -136,7 +137,7 @@ receipt: v96a8ae34ea504a
 
 | Boundary | Prepare (`--prepare`) | Check phase (default) |
 | --- | --- | --- |
-| **Network** | Allowed | Denied |
+| **Network** | Allowed | Denied (or localhost-only when check sets `"loopback": true`) |
 | **Writes** | Archive + `$PEEKUMI_VERIFY_CACHE` | Archive + private `TMPDIR`/`HOME` (`cache` read-only; Linux `/tmp` `0555`) |
 | **Denied paths** | `~/.ssh`, `~/.aws`, `~/.config/gh`, Keychains, checkout, `.git`, Peekumi state | Same |
 | **Sandbox error** | Fail closed (`! BLOCKED`) | Fail closed (`! BLOCKED`) |

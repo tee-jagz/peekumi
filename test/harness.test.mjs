@@ -1067,3 +1067,129 @@ printf '%s\n' '{"is_error":false,"result":"{\\"verdict\\":\\"fail\\",\\"summary\
   assert.match(rev.summary, /^\[unproved\]/);
   assert.match(res.report, /API auth\s+warn\s+unproved/);
 });
+
+test("loopback=true supports offline localhost E2E fail-to-pass while keeping internet denied", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "peekumi-loopback-e2e-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await git(dir, "init", "-b", "main");
+
+  // Base app: does NOT have /hello route yet (returns 404)
+  await writeFile(
+    path.join(dir, "app.mjs"),
+    `import http from "node:http";
+export function createServer() {
+  return http.createServer((req, res) => {
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("not found");
+  });
+}
+`,
+  );
+  await writeFile(
+    path.join(dir, ".peekumi.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        groups: { app: ["app.mjs"] },
+        rules: [],
+        checks: {
+          newTests: {
+            command: ["node", "--test", "{files}"],
+            paths: ["test/*.test.mjs"],
+            loopback: true,
+          },
+          items: [
+            {
+              id: "offline-default",
+              name: "Offline default",
+              command: [
+                "node",
+                "-e",
+                `const net = require("node:net");
+const s = net.connect({ host: "1.1.1.1", port: 443, timeout: 1000 });
+s.on("connect", () => { process.exit(2); });
+s.on("error", () => { process.exit(0); });
+s.on("timeout", () => { process.exit(0); });`,
+              ],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-qm", "Initial");
+
+  // Feature change: implement /hello AND add a real localhost E2E test
+  await writeFile(
+    path.join(dir, "app.mjs"),
+    `import http from "node:http";
+export function createServer() {
+  return http.createServer((req, res) => {
+    if (req.url === "/hello") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("hello-e2e");
+      return;
+    }
+    res.writeHead(404, { "content-type": "text/plain" });
+    res.end("not found");
+  });
+}
+`,
+  );
+  await mkdir(path.join(dir, "test"), { recursive: true });
+  await writeFile(
+    path.join(dir, "test/hello.test.mjs"),
+    `import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import { createServer } from "../app.mjs";
+
+test("GET /hello works on localhost while external internet stays blocked", async () => {
+  const srv = createServer();
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+  try {
+    const extBlocked = await new Promise((resolve) => {
+      const s = net.connect({ host: "1.1.1.1", port: 443, timeout: 1500 });
+      s.on("connect", () => { s.destroy(); resolve(false); });
+      s.on("error", () => resolve(true));
+      s.on("timeout", () => { s.destroy(); resolve(true); });
+    });
+    assert.equal(extBlocked, true, "external internet must remain denied");
+
+    const res = await new Promise((resolve, reject) => {
+      http.get(\`http://127.0.0.1:\${port}/hello\`, (r) => {
+        let body = "";
+        r.on("data", (c) => (body += c));
+        r.on("end", () => resolve({ status: r.statusCode, body }));
+      }).on("error", reject);
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body, "hello-e2e");
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+`,
+  );
+
+  const run = spawnSync(RUST_BINARY, ["hook", dir, "--json"], {
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const res = JSON.parse(run.stdout);
+  assert.equal(res.verify.state, "passed");
+  assert.equal(res.verify.sandbox.network, "denied");
+  assert.equal(res.verify.sandbox.loopback, "opt_in");
+  const newTest = res.verify.checks.find((c) => c.kind === "new_test");
+  assert.ok(newTest, "expected new_test fail-to-pass entry");
+  assert.equal(newTest.observed, "fail_to_pass");
+  assert.equal(newTest.matched, true);
+  assert.equal(newTest.loopback, true);
+  assert.match(res.report, /· loopback/);
+  assert.match(res.report, /fail->pass/);
+});

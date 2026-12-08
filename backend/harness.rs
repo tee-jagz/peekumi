@@ -347,6 +347,9 @@ impl Harness {
         if let Some(coverage) = args["coverage"].as_str() {
             item["coverage"] = json!(coverage);
         }
+        if let Some(loopback) = args["loopback"].as_bool() {
+            item["loopback"] = json!(loopback);
+        }
         if !args["artifacts"].is_null() {
             item["artifacts"] = args["artifacts"].clone();
         }
@@ -1724,7 +1727,12 @@ pub fn format_receipt(record: &Value, rules: Option<&Value>) -> String {
     let engine = record["sandbox"]["engine"].as_str().unwrap_or("sandbox");
     let cfg = record["configCommit"].as_str().unwrap_or("");
     let cfg_short = &cfg[..7.min(cfg.len())];
-    lines.push(format!("{engine} · cfg {cfg_short}"));
+    let loopback_tag = if record["sandbox"]["loopback"] == "opt_in" {
+        " · loopback"
+    } else {
+        ""
+    };
+    lines.push(format!("{engine} · cfg {cfg_short}{loopback_tag}"));
 
     if let Some(reason) = record["reason"].as_str()
         && !reason.is_empty()
@@ -2266,6 +2274,7 @@ pub fn mcp_tools() -> Value {
                     "expect": {"type": "string", "enum": ["pass", "fail"]},
                     "cwd": {"type": "string"},
                     "coverage": {"type": "string"},
+                    "loopback": {"type": "boolean", "description": "Optional offline localhost-only opt-in (default false) for local server + headless browser E2E checks; external internet stays denied."},
                     "artifacts": {"type": "array", "items": {"type": "string"}},
                     "env": {"type": "object"},
                     "reason": {"type": "string"}
@@ -2552,8 +2561,8 @@ impl Harness {
                         - `checks.prepare`: cache offline dependencies (`node_modules`, `cargo vendor`, Python venv) keyed by lockfiles (`cacheKey`).\n\
                         - `checks.items`: cover formatting, linting, typechecking, unit tests, and security/static tools already used in the repo. Tag each item with `layer` (`lint`, `typecheck`, `tests`, `security`, `architecture`, `custom`).\n\
                         - Enable LCOV `coverage` on test checks where supported (Python `pytest --cov`, Node `--experimental-test-coverage --test-reporter=lcov`, Vitest/Jest lcov, Rust llvm-cov) so CRAP risk works automatically.\n\
-                        - Configure `checks.newTests` (`{{files}}`, optional `paths` for pure unit tests) for fail-to-pass proof.\n\
-                        - Exclude checks requiring live external DBs/Docker/network and explain why clearly.\n\
+                        - Configure `checks.newTests` (`{{files}}`, optional `paths` for pure unit tests, optional `loopback: true` for offline localhost/browser E2E fail-to-pass).\n\
+                        - Exclude checks requiring live external DBs/Docker/internet and explain why clearly (offline localhost/Playwright E2E works with `loopback: true`).\n\
                      3. Run the 8-principle architecture rule audit (invite user input on key boundaries, trial candidates with `propose_rule`) so `.peekumi.json` starts with meaningful anti-rot rules, not an empty `rules: []`.\n\
                      4. Optionally ask if any sensitive paths (e.g. `api/**`, `migrations/**`, `auth/**`) should get a scoped semantic `reviews` layer (`propose_review`).\n\
                      5. Present the proposed `.peekumi.json` in plain English for explicit owner confirmation & commit, then run `peekumi verify --prepare` (if `prepare` exists) and `verify_all`.\n\n\
