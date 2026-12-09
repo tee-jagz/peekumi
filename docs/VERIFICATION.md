@@ -12,8 +12,8 @@ Verifies committed or uncommitted edits in an offline OS sandbox without modifyi
 | `RULES` (`rules`) | Deterministic AST | Rust, Python, JS/TS parsers | Added breaks; `! DEGRADED` on parser error |
 | `SECRETS` | Deterministic scan | `start..head` diff | AWS, GitHub, AI, Stripe, Slack, Google, PEM, hardcoded keys (values redacted) |
 | `CRAP RISK` (`coverage`) | Deterministic metric | Sandboxed LCOV + AST | Changed functions with `CRAP > 30` |
-| `AGENT REVIEWS` (`reviews`) | Probabilistic | Read-only reviewer | Blocking `pending` → `! REVIEW`; blocking `fail` → `✗ FAIL` |
-| `BLIND SPOTS` | Limits | Every run | Parser gaps, unresolved edges, dynamic `import`/`eval`, uncovered files, edited tests/CI/config |
+| `AGENT REVIEWS` (`reviews`) | Probabilistic | Independent verifier (`graph_lookup` + offline `run_sandbox_probe`) | Blocking `pending` → `! REVIEW`; blocking `fail` → `✗ FAIL` (`probe: "required"` downgrades unproved `fail` to `warn`) |
+| `BLIND SPOTS` | Limits | Every run | Parser gaps, diff-scoped unresolved edges, dynamic `import`/`eval`, uncovered files, edited tests/CI/config |
 
 ## Badges and exit codes
 
@@ -27,30 +27,33 @@ Verifies committed or uncommitted edits in an offline OS sandbox without modifyi
 
 ## Receipts
 
-**Pass:**
+**Pass (with offline browser E2E):**
 ```text
 PEEKUMI  ✓ PASS
-[████████████] 6/6 · 0 breaks
-6420baa -> working-tree (2 files)
-seatbelt · cfg 6420baa
+[████████████] 7/7 · 0 breaks
+9ef12db -> working-tree (1 file)
+seatbelt · cfg 9ef12db · loopback
 
 CHECKS
-✓ Prettier         4.1s  clean
-✓ UI lint          0.2s  0 new debt
-✓ JS tests         3.3s  40 passed
+✓ Prettier         4.9s  clean
+✓ UI lint          0.3s  0 new debt
+✓ JS tests         3.5s  40 passed
 ✓ Rust fmt         0.6s  clean
 ✓ Rust clippy     35.3s  0 warnings
-✓ Rust tests      59.2s  78 passed
+✓ Rust tests      43.2s  81 passed
+✓ Browser E2E      2m6s  2 suites ok
 
 RULES
 ✓ 24 rules · 0 added breaks
 
-BLIND SPOTS
-~ 110 internal unresolved
-~ 12.0k external/stdlib calls
-~ CRAP: 2 files uncovered
+AGENT REVIEWS (probabilistic)
+~ Sandbox & auth  skip  0 matched
+~ Test intent     skip  0 matched
 
-receipt: v67bfd348f8fec0
+BLIND SPOTS
+~ CRAP: 1 file uncovered
+
+receipt: v3208ffa4107574
 ```
 
 **Custom check + rule break + blocking review:**
@@ -68,13 +71,14 @@ api/pay.py
   └─(imports)─✗▶ adapters/stripe.py
      rule: no-direct-adapter
 
-AGENT REVIEWS
+AGENT REVIEWS (probabilistic)
 ✗ API auth         fail  1 issue
-  └ api/pay.py:1 missing auth check
+  └ api/pay.py:1
+    missing tenant auth check
+  └ proved: exit 1 · python3 {script}
 
 BLIND SPOTS
 ~ CRAP: 1 file uncovered
-~ agent reviews are probabilistic
 
 receipt: v96a8ae34ea504a
 ```
@@ -112,6 +116,16 @@ receipt: v96a8ae34ea504a
         "name": "SQL guard",
         "layer": "security",
         "command": ["node", "scripts/checks/sql-guard.mjs"]
+      },
+      {
+        "id": "e2e-browser",
+        "name": "Browser E2E",
+        "layer": "e2e",
+        "paths": ["frontend/**", "api/**"],
+        "loopback": true,
+        "command": ["npx", "--no-install", "playwright", "test"],
+        "artifacts": ["test-results/home.png"],
+        "timeoutSeconds": 300
       }
     ]
   },
@@ -121,7 +135,8 @@ receipt: v96a8ae34ea504a
       "name": "API auth",
       "paths": ["api/**"],
       "prompt": "Verify auth and tenant isolation on changed routes. Cite file:line.",
-      "mode": "blocking"
+      "mode": "blocking",
+      "probe": "required"
     }
   ]
 }
@@ -146,7 +161,7 @@ receipt: v96a8ae34ea504a
 
 | Command | Action |
 | --- | --- |
-| `peekumi init [--hook] [--cursor] [--dry-run]` | Create `.gitignore`, `.peekumi.json`, `.mcp.json`, Claude Stop hook, or Cursor rule |
+| `peekumi init [--hook] [--cursor] [--dry-run]` | Create batteries-included `.peekumi.json` (linters, tests, LCOV CRAP, Playwright E2E, scoped `reviews[]`), `.gitignore`, `.mcp.json`, Stop hook, or Cursor rule |
 | `peekumi verify [--start R] [--head R] [--prepare] [--no-reviews] [--json]` | Verify uncommitted edits (default) or `start..head` |
 | `peekumi hook [--no-reviews] [--claude-stop] [--json]` | Run verification gate (`--claude-stop` outputs Claude Stop hook JSON) |
 | `peekumi rules check \| propose \| proposals` | Check rules or trial/list pending proposals |
@@ -169,7 +184,7 @@ All tools and prompts accept an optional `repo` path argument so one global MCP 
 | `record_review` | Attach a review verdict (`pass`/`warn`/`fail` + `file:line`) to a receipt |
 | `list_proposals` | List pending proposals |
 | `crap_scores` | Before/after CRAP scores from recorded LCOV |
-| `graph_lookup` | Read-only static queries (`overview`, `compare`, `relationships`, `search`, `cycles`) |
+| `graph_lookup` | Read-only static queries (`overview`, `compare`, `relationships`, `search`, `cycles`, `read_file`) |
 | `scan_repo` | Read-only stack, manifest, CI, and config scan |
 | `verification_history` | Recent persisted receipts |
 
@@ -178,7 +193,7 @@ All tools and prompts accept an optional `repo` path argument so one global MCP 
 | Prompt | Scope |
 | --- | --- |
 | `audit-architecture` | 8-principle rule audit hydrated with live cycles and `.peekumi.json` |
-| `setup-verification` | Wire linters, typecheckers, tests, LCOV, `newTests`, and rules from repo manifests/CI |
+| `setup-verification` | Batteries-included setup: linters, typecheckers, tests, LCOV CRAP, `newTests`, offline `loopback` E2E, rules, and scoped `reviews[]` |
 | `add-check-layer` | Add a deterministic tool/script (`layer` + `PEEKUMI_SIGNAL:`) or scoped `reviews` entry |
 
 ## CRAP

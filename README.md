@@ -16,12 +16,12 @@
 
 | Layer | What runs |
 | --- | --- |
-| **Checks** (`checks.items`, `newTests`) | Offline OS sandbox (no network, no `.git`): tests, linters, fail→pass on new tests, custom scripts (`PEEKUMI_SIGNAL:`) |
+| **Checks** (`checks.items`, `newTests`) | Offline OS sandbox (no internet, no `.git`): tests, linters, fail→pass on new tests, offline browser/localhost E2E (`loopback: true`), custom scripts (`PEEKUMI_SIGNAL:`) |
 | **Rules** (`rules`) | Static AST (Rust, Python, JS/TS/Svelte) from committed `.peekumi.json` |
 | **Secrets & bypasses** | Unified diff scan for leaked keys (never echoed) and dynamic `import`/`eval` |
 | **CRAP** (`coverage`) | Sandboxed LCOV + AST cyclomatic complexity (`> 30` flagged) across Python, JS/TS/Svelte, Rust |
-| **Agent reviews** (`reviews`) | Path-scoped read-only reviewer rubric (probabilistic) |
-| **Blind spots** | Parser gaps (`! DEGRADED`), unresolved links, uncovered files, edited tests/CI/config |
+| **Agent reviews** (`reviews`) | Path-scoped independent verifier with read-only `graph_lookup` and offline sandbox repro probes (`probe: true \| "required" \| false`; probabilistic) |
+| **Blind spots** | Parser gaps (`! DEGRADED`), diff-scoped unresolved links, uncovered files, edited tests/CI/config |
 
 ## Quick start
 
