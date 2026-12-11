@@ -155,18 +155,20 @@
             id="openConversations"
             type="button"
             class="btn"
-            data-glyph="discussion"
-            aria-label="Conversations"
-            title="Conversations: Ask and sessions"
+            data-glyph="ask"
+            aria-label="Ask"
+            title="Ask about this repository"
           ></button>
           <button
-            id="openTasks"
+            id="openReceipts"
             type="button"
-            class="btn"
-            data-glyph="tasks"
-            aria-label="Tasks"
-            title="Open tasks"
-          ></button>
+            class="pk-receipt-pill"
+            data-tone="quiet"
+            aria-label="Verification receipts"
+            title="Verification receipts (CLI & PWA)"
+          >
+            Receipts
+          </button>
         </div>
       </header>
       <main class="stage" id="stage" aria-label="Repository map">
@@ -457,12 +459,6 @@
         >
           <span></span>
         </button>
-        <!-- An agent at work, or an open session, that is not on screen (workflow.js cueLive):
-             a small Peek and one word, moved into the title row on screen; a tap opens it. -->
-        <button id="liveLine" type="button" hidden></button>
-        <button id="taskReturn" type="button" class="btn" hidden>
-          Back to task
-        </button>
         <div id="notice" class="notice" role="status" hidden></div>
         <div id="reviewScope"></div>
         <p id="selectionSummary"></p>
@@ -472,6 +468,16 @@
           aria-label="Selection inputs and outputs"
         ></dl>
         <nav id="helperTools" aria-label="Inspection views">
+          <button
+            type="button"
+            class="btn"
+            data-tab="receipts"
+            data-glyph="check"
+            aria-label="Receipts"
+            title="Verification receipts"
+          >
+            <span class="tab-label">Receipts</span>
+          </button>
           <button
             type="button"
             class="btn"
@@ -521,45 +527,10 @@
           <div id="runBar"></div>
           <div id="tabBody"></div>
         </div>
-        <div id="conversationDock" aria-label="Ask or instruct">
+        <div id="conversationDock" aria-label="Ask">
           <div id="reviewActions">
-            <div
-              class="tabs"
-              role="tablist"
-              id="tabs"
-              aria-label="Message action"
-            >
-              <button
-                type="button"
-                role="tab"
-                data-compose="ask"
-                data-glyph="ask"
-                aria-label="Ask"
-                title="Ask"
-                aria-selected="true"
-              ></button>
-              <button
-                type="button"
-                role="tab"
-                id="newComment"
-                data-compose="comments"
-                data-glyph="comment"
-                aria-label="Instruction"
-                title="Instruction"
-                aria-selected="false"
-              ></button>
-              <button
-                type="button"
-                role="tab"
-                data-compose="session"
-                data-glyph="session"
-                aria-label="Session"
-                title="Session: work live with an agent"
-                aria-selected="false"
-              ></button>
-            </div>
             <span id="dockContext"></span>
-            <!-- What the current mode uses (agents.js); a tap opens that list. -->
+            <!-- What Ask uses (agents.js); a tap opens that list. -->
             <button
               id="dockAgent"
               type="button"

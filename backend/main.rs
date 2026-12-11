@@ -435,6 +435,7 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/fixes.js" => Some(("text/javascript", include_bytes!("../frontend/fixes.js"))),
         "/audit.js" => Some(("text/javascript", include_bytes!("../frontend/audit.js"))),
         "/checks.js" => Some(("text/javascript", include_bytes!("../frontend/checks.js"))),
+        "/receipts.js" => Some(("text/javascript", include_bytes!("../frontend/receipts.js"))),
         "/notify.js" => Some(("text/javascript", include_bytes!("../frontend/notify.js"))),
         "/style.css" => Some(("text/css", include_bytes!("../frontend/style.css"))),
         "/tokens.css" => Some(("text/css", include_bytes!("../frontend/tokens.css"))),
@@ -1150,8 +1151,9 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                 let head_filter = (!head.is_empty()).then_some(head.clone());
                 let run_filter = run_id_query.filter(|s| !s.is_empty());
                 return match tokio::task::spawn_blocking(move || {
-                    verify::list_runs_filtered(
+                    verify::list_runs_merged(
                         &state,
+                        &repo,
                         start_filter.as_deref(),
                         head_filter.as_deref(),
                         run_filter.as_deref(),
@@ -1174,11 +1176,40 @@ async fn handle(State(fleet): State<Arc<Fleet>>, request: Request) -> Response {
                 };
             }
             if method == "GET"
-                && let Some(id) = path.strip_prefix("/api/verify/runs/")
+                && let Some(rest) = path.strip_prefix("/api/verify/runs/")
             {
-                let id = id.to_string();
-                return match tokio::task::spawn_blocking(move || verify::read_run(&state, &id))
+                if let Some((run_id, after)) = rest.split_once("/artifacts/")
+                    && let Some((check_id, rel_path)) = after.split_once('/')
+                {
+                    let (run_id, check_id, rel_path) = (
+                        run_id.to_string(),
+                        check_id.to_string(),
+                        rel_path.to_string(),
+                    );
+                    return match tokio::task::spawn_blocking(move || {
+                        verify::read_artifact_image(&state, &repo, &run_id, &check_id, &rel_path)
+                    })
                     .await
+                    {
+                        Ok(Ok((bytes, mime))) => {
+                            respond(StatusCode::OK, mime, bytes, false, None).await
+                        }
+                        Ok(Err(e)) => error(StatusCode::NOT_FOUND, &e.to_string(), gzip).await,
+                        Err(_) => {
+                            error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "Artifact lookup failed",
+                                gzip,
+                            )
+                            .await
+                        }
+                    };
+                }
+                let id = rest.to_string();
+                return match tokio::task::spawn_blocking(move || {
+                    verify::read_run_merged(&state, &repo, &id)
+                })
+                .await
                 {
                     Ok(Ok(run)) => json_response(StatusCode::OK, run, gzip, None).await,
                     Ok(Err(e)) => error(StatusCode::NOT_FOUND, &e.to_string(), gzip).await,

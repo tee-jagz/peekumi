@@ -2049,6 +2049,35 @@ export function ProvenanceChips(chips = []) {
   );
 }
 
+/** Responsive grid of captured image artifacts (such as E2E browser screenshots) inside a receipt.
+ * Each item is `{ label, src }`. Clicking opens the full-resolution image in a new tab. */
+export function ArtifactGallery(items = []) {
+  const valid = items.filter((i) => i && i.src);
+  if (!valid.length) return null;
+  return h(
+    "div",
+    { class: "pk-artifacts" },
+    ...valid.map((item) =>
+      h(
+        "a",
+        {
+          class: "pk-artifact-card",
+          href: item.src,
+          target: "_blank",
+          rel: "noopener noreferrer",
+        },
+        h("img", {
+          class: "pk-artifact-img",
+          src: item.src,
+          alt: item.label || "Captured artifact",
+          loading: "lazy",
+        }),
+        item.label && h("span", { class: "pk-artifact-cap" }, item.label),
+      ),
+    ),
+  );
+}
+
 /** Compact amber waiting count shown inside `#openTasks` without stretching the icon button into a pill. */
 export function InboxCue(count) {
   return h("span", { class: "pk-inbox-cue" }, String(count));

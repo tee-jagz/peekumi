@@ -293,35 +293,13 @@ export function createAsk({
                 // While exploring a task's changes, a suggestion belongs with that task's
                 // next round, which builds on the agent's work; a draft would start again
                 // from main.
-                action: message.added
-                  ? Note("Added to requested changes")
-                  : message.saved
-                    ? Note("Added as a change")
-                    : changeTarget()
-                      ? btn("Add to requested changes", async () => {
-                          await addToChanges(message);
-                          message.added = true;
-                          redraw();
-                        })
-                      : btn("Add as a change", async () => {
-                          // Once only: the button gives way to a note, so a second tap adds
-                          // nothing.
-                          if (message.saved) return;
-                          message.saved = true;
-                          try {
-                            await makeDraft({
-                              anchor: message.asked.anchor,
-                              sha: message.asked.sha,
-                              text: message.suggestion,
-                            });
-                            save();
-                          } catch (e) {
-                            message.saved = false;
-                            throw e;
-                          } finally {
-                            redraw();
-                          }
-                        }),
+                action: message.copied
+                  ? Note("Copied")
+                  : btn("Copy suggestion", async () => {
+                      await navigator.clipboard?.writeText(message.suggestion);
+                      message.copied = true;
+                      redraw();
+                    }),
               }),
           ),
         );

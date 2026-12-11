@@ -1811,6 +1811,146 @@ pub fn list_runs_filtered(
     Ok(runs)
 }
 
+/// Returns the secondary CLI state directory (`<repo>/.peekumi`) when it exists and differs
+/// from `primary_state` (so the PWA automatically sees receipts produced by `peekumi hook`/`mcp`).
+fn cli_state_if_distinct(primary_state: &Path, repo: &Path) -> Option<PathBuf> {
+    let candidate = repo.join(".peekumi");
+    if !candidate.is_dir() {
+        return None;
+    }
+    let a = primary_state
+        .canonicalize()
+        .unwrap_or_else(|_| primary_state.to_path_buf());
+    let b = candidate.canonicalize().ok()?;
+    (a != b).then_some(b)
+}
+
+/// Lists verification runs merged across the server's `primary_state` and the repo's local CLI
+/// state directory (`<repo>/.peekumi`), deduplicated by `id`, newest first.
+pub fn list_runs_merged(
+    primary_state: &Path,
+    repo: &Path,
+    start_filter: Option<&str>,
+    head_filter: Option<&str>,
+    run_id_filter: Option<&str>,
+) -> Result<Vec<Value>> {
+    let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
+    for mut run in list_runs_filtered(primary_state, start_filter, head_filter, run_id_filter)? {
+        if let Some(id) = run["id"].as_str().map(String::from) {
+            if run.get("origin").is_none() {
+                let is_cli = run["trigger"].as_str() == Some("harness");
+                run["origin"] = json!(if is_cli { "cli" } else { "pwa" });
+            }
+            by_id.insert(id, run);
+        }
+    }
+    if let Some(cli_state) = cli_state_if_distinct(primary_state, repo) {
+        for mut run in list_runs_filtered(&cli_state, start_filter, head_filter, run_id_filter)? {
+            if let Some(id) = run["id"].as_str().map(String::from) {
+                run["origin"] = json!("cli");
+                by_id.entry(id).or_insert(run);
+            }
+        }
+    }
+    let mut runs: Vec<Value> = by_id.into_values().collect();
+    runs.sort_by(|a, b| {
+        b["startedAt"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["startedAt"].as_u64().unwrap_or(0))
+    });
+    Ok(runs)
+}
+
+/// Reads one verification run by ID from `primary_state` or `<repo>/.peekumi`.
+pub fn read_run_merged(primary_state: &Path, repo: &Path, id: &str) -> Result<Value> {
+    if let Ok(mut run) = read_run(primary_state, id) {
+        if run.get("origin").is_none() {
+            let is_cli = run["trigger"].as_str() == Some("harness");
+            run["origin"] = json!(if is_cli { "cli" } else { "pwa" });
+        }
+        return Ok(run);
+    }
+    if let Some(cli_state) = cli_state_if_distinct(primary_state, repo)
+        && let Ok(mut run) = read_run(&cli_state, id)
+    {
+        run["origin"] = json!("cli");
+        return Ok(run);
+    }
+    anyhow::bail!("Verification run not found")
+}
+
+/// Reads a captured image artifact (PNG, JPEG, or WebP) from a persisted verification run.
+/// Strictly validates IDs, relative path, non-symlink containment, image type, and size limit.
+pub fn read_artifact_image(
+    primary_state: &Path,
+    repo: &Path,
+    run_id: &str,
+    check_id: &str,
+    rel_path: &str,
+) -> Result<(Vec<u8>, &'static str)> {
+    ensure!(
+        !run_id.is_empty()
+            && run_id.len() <= 64
+            && run_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "Invalid verification run id"
+    );
+    ensure!(
+        !check_id.is_empty()
+            && check_id.len() <= 64
+            && check_id != "."
+            && check_id != ".."
+            && check_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "Invalid check id"
+    );
+    ensure!(safe_overlay_path(rel_path), "Invalid artifact path");
+    let lower = rel_path.to_ascii_lowercase();
+    let mime = if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else {
+        anyhow::bail!("Only PNG, JPEG, and WebP artifact previews are supported");
+    };
+    let mut dirs = vec![primary_state.to_path_buf()];
+    if let Some(cli_state) = cli_state_if_distinct(primary_state, repo) {
+        dirs.push(cli_state);
+    }
+    for base in dirs {
+        let root = base
+            .join("verify")
+            .join("runs")
+            .join(run_id)
+            .join("artifacts")
+            .join(check_id);
+        let Ok(root_canon) = root.canonicalize() else {
+            continue;
+        };
+        let target = root_canon.join(rel_path);
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_ARTIFACT_BYTES {
+            continue;
+        }
+        let Ok(canon) = target.canonicalize() else {
+            continue;
+        };
+        if !canon.starts_with(&root_canon) {
+            continue;
+        }
+        let bytes = std::fs::read(&canon)?;
+        return Ok((bytes, mime));
+    }
+    anyhow::bail!("Artifact not found")
+}
+
 /// Returns the newest verification run matching `(start, head)` (or matching `head` if `start` is empty).
 pub fn latest_for(state: &Path, start: &str, head: &str) -> Option<Value> {
     let runs = list_runs(state, Some(head), None).ok()?;

@@ -6,6 +6,7 @@ import * as sessions from "./session.js";
 import { createFixes } from "./fixes.js";
 import { createAudit } from "./audit.js";
 import { createChecks } from "./checks.js";
+import { createReceipts } from "./receipts.js";
 import { createNotifications } from "./notify.js";
 import { createFocus } from "./focus.js";
 import { installContextMenus, closeMenu, menuIsOpen } from "./menu.js";
@@ -258,7 +259,8 @@ async function inspectRevision(
   // Back returns to the comparison and the place on the map from before.
   explore ??= here(null);
   leavePr();
-  document.querySelector("#tabs").inert = true;
+  const tabsEl = document.querySelector("#tabs");
+  if (tabsEl) tabsEl.inert = true;
   try {
     // A commit that is the tip of the branch on the map stays on that branch, not detached.
     const branch = head === headRef && viewingBranch ? viewingBranch : head;
@@ -294,7 +296,8 @@ async function inspectRevision(
       ...(explore ? { explore } : {}),
     });
   } finally {
-    document.querySelector("#tabs").inert = false;
+    const tabsEl = document.querySelector("#tabs");
+    if (tabsEl) tabsEl.inert = false;
   }
 }
 /** The comparison that the map left, from the nearest view that changed it, or null:
@@ -316,7 +319,9 @@ let explored = null;
 /** "Back to task": one element for the life of the page, moved into the title row on screen
  * (the title row is drawn again with each selection). */
 const taskReturnChip = $("#taskReturn");
-taskReturnChip.onclick = () => nav.backWhile((v) => Boolean(v.explore));
+if (taskReturnChip) {
+  taskReturnChip.onclick = () => nav.backWhile((v) => Boolean(v.explore));
+}
 // The agent, model and effort for Ask and tasks, kept on this device for each repository.
 const agents = createAgents({
   api,
@@ -506,6 +511,21 @@ const checks = createChecks({
   },
   redraw: () => renderPanel(),
   showing: () => nav.view().name === "checks",
+});
+const receipts = createReceipts({
+  api,
+  onNavigateFile: (filePath) => {
+    navigate({ kind: "file", path: filePath });
+  },
+  onStatusChange: ({ pill, tone }) => {
+    const el = $("#openReceipts");
+    if (!el) return;
+    el.textContent = pill;
+    el.dataset.tone = tone || "quiet";
+  },
+  redraw: () => {
+    if (comparison) renderTab();
+  },
 });
 const ask = createAsk({
   revisionName: (sha) => revisionName(sha),
@@ -722,6 +742,7 @@ async function boot(refresh = false, branch = viewingBranch) {
     showNotice("Loading branch…");
   try {
     await setupRepositories();
+    receipts.refresh().catch(() => {});
     startStep("Reading the branches…");
     const next = await api(
       "/api/repo" + (branch ? "?" + new URLSearchParams({ head: branch }) : ""),
@@ -1016,7 +1037,6 @@ async function setupRepositories() {
       HeaderNote({ kind: "access", text: "Read-only device" }),
     );
   if (!reader) $(".pk-header-note.is-access")?.remove();
-  $("#openTasks").hidden = reader;
   $("#openConversations").hidden = reader;
   $("#conversationDock").hidden = reader;
   // Opening a PR fetches refs, which a read-only device cannot do.
@@ -2429,7 +2449,7 @@ function cardMenu(node) {
           key: "Enter",
           run: () => openNode(node),
         },
-    // Ask, instructions and sessions belong to owner devices.
+    // Ask belongs to owner devices.
     ...(isOwner()
       ? [
           {
@@ -2438,26 +2458,6 @@ function cardMenu(node) {
             key: "A",
             run: () => composeAbout(node, "ask"),
           },
-          {
-            label: "Add instruction",
-            icon: "comment",
-            key: "I",
-            run: () => composeAbout(node, "comments"),
-          },
-          workflow.hasLiveSession()
-            ? {
-                label: "Point the agent here",
-                icon: "pin",
-                key: "S",
-                accent: true,
-                run: () => composeAbout(node, "session"),
-              }
-            : {
-                label: "Start a session here",
-                icon: "session",
-                key: "S",
-                run: () => composeAbout(node, "session"),
-              },
         ]
       : []),
     "rule",
@@ -2828,16 +2828,17 @@ async function restoreMapPlace() {
 }
 function renderPanel() {
   rememberPlace();
-  const name = nav.view().name;
-  $("#openTasks").setAttribute(
+  const viewObj = nav.view();
+  const name = viewObj.name;
+  $("#openReceipts")?.setAttribute(
     "aria-pressed",
-    String(["tasks", "history", "prepare"].includes(name)),
+    String(
+      name === "receipts" ||
+        (name === "inspect" && viewObj.aspect === "receipts"),
+    ),
   );
-  $("#openConversations").setAttribute(
-    "aria-pressed",
-    String(name === "conversations"),
-  );
-  taskReturnChip.hidden = !nav.view().explore?.id;
+  $("#openConversations")?.setAttribute("aria-pressed", String(name === "ask"));
+  if (taskReturnChip) taskReturnChip.hidden = true;
   const view = viewKey();
   // An error belongs to its view; a short note belongs to its page (Tasks, a task, the map).
   // Only a lost connection stays.
@@ -2888,22 +2889,6 @@ function renderPanel() {
     );
     line.title = [...new Set(breaks.map((b) => b.message))].join("; ");
     scopeBar.append(line);
-    // Fix writes the change from the rule and the breaks into the composer, for the owner to
-    // edit and add (docs/design/19-flows.md, flow 3). The task agent finds the fix.
-    if (isOwner())
-      scopeBar.append(
-        Button({
-          label: "Fix",
-          variant: "plain",
-          onClick: () => {
-            workflow.prefill(fixText(breaks));
-            dockMode = "intent";
-            nav.toMap();
-            renderPanel();
-            focusComposer();
-          },
-        }),
-      );
   }
   if (selected?.changes?.length) {
     // Say what changed inside a modified declaration, so the reader knows what to inspect.
@@ -2946,19 +2931,7 @@ function renderPanel() {
 function dockKind() {
   const view = nav.view();
   if (!isOwner()) return null;
-  // On the map: the composer (Ask or Add as a change), or the reply box of the open session.
-  if (view.name === "inspect")
-    return dockMode === "session" && workflow.hasLiveSession()
-      ? "session"
-      : "intent";
-  if (view.name === "ask") return "ask";
-  if (view.name === "instructions") return "comments";
-  if (view.name === "run")
-    return workflow.isLive(view.id)
-      ? "session"
-      : workflow.revisable(view.id)
-        ? "comments"
-        : null;
+  if (view.name === "inspect" || view.name === "ask") return "ask";
   return null;
 }
 /** The last option of a commit picker while older commits exist: it loads them. */
@@ -4540,13 +4513,6 @@ function renderTab() {
   // right after a scroll would otherwise find the old place.
   rememberReading();
   drawTab();
-  drawTray();
-  // After the title rows are drawn: the live line, and the way back to an explored task, go
-  // into the one on screen.
-  workflow.cueLive();
-  const title = $("#reviewScope");
-  if (title && taskReturnChip.parentElement !== title)
-    title.append(taskReturnChip);
   placeReader();
 }
 /** The header row of a page: Back, the title, an optional quiet line, and the page's few
@@ -4604,180 +4570,51 @@ function renderConversations(body) {
     ),
   );
 }
-/** Under Details: instructions left here, plus universal Verify evidence for committed
- * branch/SHA comparisons (never for uncommitted changes; PRs render Verify in prCard). */
+/** Under Details: concise link to the latest unified verification receipt (CLI & PWA). */
 function renderInstructionsHere(body) {
-  const count = isOwner() ? workflow.instructionsHere() : 0;
-  if (count) {
-    const link = button(
-      "link-button instructions-here",
-      `${count} instruction${count === 1 ? "" : "s"} here ›`,
-      () => nav.go({ name: "instructions" }),
-    );
-    body.append(link);
-  }
-  // Quiet onboarding card on repo root when sandboxed checks or dependency rules are not yet set up.
-  const scanSha = committedHead();
-  if (
-    isOwner() &&
-    !prData &&
-    !selected &&
-    scope?.kind === "repo" &&
-    scanSha &&
-    scanSha !== "uncommitted"
-  ) {
-    const repoKey = metadata?.name || metadata?.directory || "default";
-    const hideKey = `peekumi.hideOnboard:${repoKey}`;
-    let hidden = false;
-    try {
-      hidden = localStorage.getItem(hideKey) === "1";
-    } catch {}
-    if (!hidden) {
-      const entry = checks.scanFor(scanSha);
-      const scan = entry?.scan;
-      if (scan && (!scan.hasChecks || !scan.hasRules)) {
-        const missing = Number(!scan.hasChecks) + Number(!scan.hasRules);
-        const cardActions = [];
-        if (!scan.hasChecks)
-          cardActions.push(
-            Button({
-              label: "Set up checks",
-              variant: "primary",
-              onClick: () => nav.go({ name: "checks" }),
-            }),
-          );
-        if (!scan.hasRules)
-          cardActions.push(
-            Button({
-              label: "Propose rules",
-              variant: scan.hasChecks ? "primary" : "secondary",
-              onClick: () => nav.go({ name: "audit" }),
-            }),
-          );
-        cardActions.push(
-          Button({
-            label: "Dismiss",
-            variant: "plain",
-            onClick: () => {
-              try {
-                localStorage.setItem(hideKey, "1");
-              } catch {}
-              renderPanel();
-            },
-          }),
-        );
-        body.append(
-          EvidenceSection(
-            {
-              title: "Set up this repository",
-              tone: "open",
-              summary: `${missing} left`,
-            },
-            EvidenceItem({
-              label: "Dependency rules",
-              outcome: scan.hasRules ? "Configured" : "Not set up",
-              tone: scan.hasRules ? "good" : "open",
-              meta: scan.hasRules
-                ? `Configured in ${scan.configFile || ".peekumi.json"}`
-                : "Guards module boundaries as the codebase grows",
-            }),
-            EvidenceItem({
-              label: "Sandboxed checks",
-              outcome: scan.hasChecks ? "Configured" : "Not set up",
-              tone: scan.hasChecks ? "good" : "open",
-              meta: scan.hasChecks
-                ? `Configured in ${scan.configFile || ".peekumi.json"}`
-                : "Needed to verify agent tasks & measure test risk (CRAP)",
-            }),
-            Actions({}, ...cardActions),
-          ),
-        );
-      }
-    }
-  }
-  if (
-    isOwner() &&
-    !prData &&
-    comparison &&
-    comparison.base &&
-    comparison.head &&
-    comparison.base !== comparison.head &&
-    comparison.head !== "uncommitted" &&
-    comparison.base !== "uncommitted" &&
-    !commit(comparison.head).worktree &&
-    !commit(comparison.base).worktree &&
-    scope?.kind === "repo"
-  ) {
-    const defaultBranch = (metadata?.branch || "main").replace(
-      /^refs\/heads\//,
-      "",
-    );
-    const block = mapVerify.panel(comparison.base, comparison.head, {
-      source: "branch",
-      defaultBranch,
-    });
-    if (block) {
-      const tamper = tamperFiles(comparison.files || []);
-      const spots = [
-        ...tamper.tests.map((f) =>
-          EvidenceItem({
-            label: `Test file ${statusWord(f.status)}: ${shortFile(f.path)}`,
-            outcome: "Test edited",
-            tone: "open",
-            meta: `${f.path} · tap to inspect`,
-            onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
-          }),
-        ),
-        ...tamper.ci.map((f) =>
-          EvidenceItem({
-            label: `CI config ${statusWord(f.status)}: ${shortFile(f.path)}`,
-            outcome: "CI edited",
-            tone: "open",
-            meta: `${f.path} · tap to inspect`,
-            onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
-          }),
-        ),
-        ...tamper.config.map((f) =>
-          EvidenceItem({
-            label: `Rules or checks ${statusWord(f.status)}: ${shortFile(f.path)}`,
-            outcome: "Config edited",
-            tone: "open",
-            meta: `${f.path} · tap to inspect`,
-            onClick: () => mapVerify.nav.place({ kind: "file", path: f.path }),
-          }),
-        ),
-      ];
-      body.append(
-        Stack(
-          block,
-          EvidenceSection(
-            { title: "CI", tone: "quiet", summary: "None" },
-            Note("Local comparison · no CI"),
-          ),
-          EvidenceSection(
-            {
-              title: "Blind spots",
-              tone: spots.length ? "open" : "quiet",
-              summary: spots.length ? String(spots.length) : "None",
-            },
-            ...(spots.length ? spots : [Note("None found")]),
-          ),
-        ),
-      );
-    }
-  }
+  if (prData || selected || scope?.kind !== "repo") return;
+  const latest = receipts.latestSummary();
+  if (!latest) return;
+  const { run, badge } = latest;
+  body.append(
+    EvidenceSection(
+      {
+        title: "Latest verification",
+        tone: badge.tone,
+        summary: badge.text,
+      },
+      EvidenceItem({
+        label: `Receipt ${run.id}`,
+        outcome: badge.pill,
+        tone: badge.tone,
+        meta: [
+          run.origin === "cli" ? "CLI" : "PWA",
+          run.sandbox?.loopback === "opt_in" ? "loopback" : "",
+          "tap to open full receipt",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        onClick: () => {
+          expandSheet();
+          nav.toMap("receipts");
+        },
+      }),
+    ),
+  );
 }
 function drawTab() {
   const view = nav.view(),
     page = view.name !== "inspect",
     panel = $("#panel");
   // The way back to an explored task says how many changes are waiting to go with it.
-  const away = view.explore?.id,
-    waiting = away ? workflow.collected(away) : 0,
-    what = away && workflow.runKind(away) === "session" ? "session" : "task";
-  taskReturnChip.textContent = waiting
-    ? `‹ Back to ${what} · ${waiting} to send`
-    : `‹ Back to ${what}`;
+  if (taskReturnChip) {
+    const away = view.explore?.id,
+      waiting = away ? workflow.collected(away) : 0,
+      what = away && workflow.runKind(away) === "session" ? "session" : "task";
+    taskReturnChip.textContent = waiting
+      ? `‹ Back to ${what} · ${waiting} to send`
+      : `‹ Back to ${what}`;
+  }
   // A page (a list, a task, a conversation) takes the whole sheet, under its header row; the
   // map's own views keep the selection's header and the aspect buttons.
   panel.dataset.view = page ? view.name : view.aspect;
@@ -4794,7 +4631,8 @@ function drawTab() {
   const kind = dockKind();
   $("#conversationDock").hidden = !kind;
   // The composer has no modes: Ask and Add as a change are its two buttons.
-  $("#tabs").hidden = true;
+  const tabsEl = $("#tabs");
+  if (tabsEl) tabsEl.hidden = true;
   document
     .querySelectorAll("[data-compose]")
     .forEach((b) =>
@@ -4869,10 +4707,19 @@ function drawTab() {
     return;
   }
   if (view.name === "conversations") return renderConversations(body);
+  if (view.name === "receipts") {
+    viewHead("Receipts");
+    receipts.render(body);
+    return;
+  }
   if (view.name === "fixes") return fixes.render(body);
   if (view.name === "audit") return audit.render(body);
   if (view.name === "checks") return checks.render(body);
   if (page) return workflow.render(body, view);
+  if (view.aspect === "receipts") {
+    receipts.render(body);
+    return;
+  }
   if (view.aspect === "details") return renderInstructionsHere(body);
   if (view.aspect === "source") {
     renderSource(body);
@@ -5091,28 +4938,6 @@ async function openEvidence(relation) {
 /** Lists typed relationships, rule evidence and unresolved targets for the current scope. */
 function renderDependencies(body) {
   body.append(ruleSummary());
-  // The breaks at this commit become proposed fixes: the view's one primary action.
-  const after = comparison.relationshipData?.checks?.after;
-  if (!before && after?.state === "evaluated" && after.violations && isOwner())
-    body.append(
-      button(
-        "btn primary propose-fixes",
-        `Propose fixes for ${after.violations} rule break${after.violations === 1 ? "" : "s"}`,
-        () => nav.go({ name: "fixes" }),
-      ),
-    );
-  // An agent audits the architecture and proposes rules: the primary action when there is
-  // no break to fix.
-  if (!before && isOwner())
-    body.append(
-      button(
-        after?.state === "evaluated" && after.violations
-          ? "btn propose-rules"
-          : "btn primary propose-rules",
-        "Propose rules",
-        () => nav.go({ name: "audit" }),
-      ),
-    );
   // The breaks that start inside the selection. The list below shows only the lines between
   // cards on this level, so breaks between files inside a folder would not show there.
   const inside =
@@ -5637,8 +5462,16 @@ function toggle(name) {
   nav.backWhile((v) => header.includes(v.name));
   nav.go({ name });
 }
-$("#openTasks").onclick = () => toggle("tasks");
-$("#openConversations").onclick = () => toggle("conversations");
+$("#openReceipts").onclick = () => {
+  expandSheet();
+  if (nav.view().name === "inspect" && nav.view().aspect === "receipts") {
+    nav.toMap("details");
+  } else {
+    nav.toMap("receipts");
+    receipts.refresh().catch(() => {});
+  }
+};
+$("#openConversations").onclick = () => toggle("ask");
 let sheetPointer = null,
   sheetMotion = null;
 const sheetLevels = ["peek", "half", "full"];
