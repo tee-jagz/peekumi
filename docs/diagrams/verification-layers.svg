@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 444" width="960" height="444" role="img" aria-label="Peekumi six verification layers: four deterministic layers (Checks, Rules, Secrets and bypasses, CRAP risk), one probabilistic layer (Agent reviews), and one visibility layer (Blind spots)">
+  <defs>
+    <linearGradient id="bg-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e9f0f4"/>
+      <stop offset="55%" stop-color="#e8eeed"/>
+      <stop offset="100%" stop-color="#e3f1ec"/>
+    </linearGradient>
+    <radialGradient id="glow-sky" cx="6%" cy="10%" r="55%">
+      <stop offset="0%" stop-color="#a9c8ea" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#a9c8ea" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-sand" cx="95%" cy="8%" r="44%">
+      <stop offset="0%" stop-color="#f2cfaa" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#f2cfaa" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-mint" cx="85%" cy="94%" r="55%">
+      <stop offset="0%" stop-color="#9edcc8" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#9edcc8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.86"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-10%" y="-10%" width="120%" height="128%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#102824" flood-opacity="0.09"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#102824" flood-opacity="0.05"/>
+    </filter>
+    <style>
+      .font-ui { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif; }
+      .font-mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, ui-monospace, monospace; }
+      .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; fill: #56635e; }
+      .legend { font-size: 11px; font-weight: 600; fill: #44534e; }
+      .card-title { font-size: 15px; font-weight: 700; fill: #13201c; }
+      .card-sub { font-size: 11.5px; font-weight: 500; fill: #56635e; }
+      .card-item { font-size: 11.5px; font-weight: 400; fill: #253631; }
+      .key-pill { font-size: 10px; font-weight: 600; }
+    </style>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="960" height="444" rx="22" fill="url(#bg-base)"/>
+  <rect x="0" y="0" width="960" height="444" rx="22" fill="url(#glow-sky)"/>
+  <rect x="0" y="0" width="960" height="444" rx="22" fill="url(#glow-sand)"/>
+  <rect x="0" y="0" width="960" height="444" rx="22" fill="url(#glow-mint)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="442.5" rx="21.5" fill="none" stroke="#cfd9d5" stroke-width="1.5"/>
+
+  <!-- Header bar -->
+  <text x="32" y="40" class="font-ui eyebrow">SIX VERIFICATION LAYERS · ONE RECEIPT</text>
+
+  <circle cx="640" cy="36" r="4.5" fill="#087359"/>
+  <text x="650" y="40" class="font-ui legend">Deterministic</text>
+  <circle cx="748" cy="36" r="4.5" fill="#235382"/>
+  <text x="758" y="40" class="font-ui legend">Probabilistic</text>
+  <circle cx="852" cy="36" r="4.5" fill="#8f5400"/>
+  <text x="862" y="40" class="font-ui legend">Visibility</text>
+
+  <!-- ==================== ROW 1 ==================== -->
+
+  <!-- CARD 1: Checks -->
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="64" width="288" height="170" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <path d="M 48 64.75 L 304 64.75" stroke="#087359" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="50" y="82" width="32" height="32" rx="9" fill="#dcefe9"/>
+  <path d="M 59 94 L 64 98.5 L 59 103 M 67 103 L 73 103" fill="none" stroke="#087359" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="180" y="87" width="122" height="22" rx="11" fill="#edf5f2" stroke="#cfe2db" stroke-width="0.8"/>
+  <text x="241" y="101.5" text-anchor="middle" class="font-mono key-pill" fill="#087359">checks · newTests</text>
+
+  <text x="50" y="138" class="font-ui card-title">Checks</text>
+  <text x="50" y="156" class="font-ui card-sub">Offline OS sandbox (Seatbelt / bwrap)</text>
+  <line x1="50" y1="170" x2="302" y2="170" stroke="#e4ece9" stroke-width="1"/>
+
+  <circle cx="55" cy="190" r="2.5" fill="#087359"/>
+  <text x="65" y="194" class="font-ui card-item">Tests, linters &amp; custom PEEKUMI_SIGNAL</text>
+  <circle cx="55" cy="212" r="2.5" fill="#087359"/>
+  <text x="65" y="216" class="font-ui card-item">Fail→pass newTests · loopback E2E</text>
+
+  <!-- CARD 2: Rules -->
+  <g filter="url(#card-shadow)">
+    <rect x="336" y="64" width="288" height="170" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <path d="M 352 64.75 L 608 64.75" stroke="#087359" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="354" y="82" width="32" height="32" rx="9" fill="#dcefe9"/>
+  <circle cx="364" cy="93" r="2.6" fill="#087359"/>
+  <circle cx="376" cy="93" r="2.6" fill="#087359"/>
+  <circle cx="370" cy="104" r="2.6" fill="#087359"/>
+  <path d="M 366 94.5 L 369 101.5 M 374 94.5 L 371 101.5" fill="none" stroke="#087359" stroke-width="1.6" stroke-linecap="round"/>
+
+  <rect x="550" y="87" width="56" height="22" rx="11" fill="#edf5f2" stroke="#cfe2db" stroke-width="0.8"/>
+  <text x="578" y="101.5" text-anchor="middle" class="font-mono key-pill" fill="#087359">rules</text>
+
+  <text x="354" y="138" class="font-ui card-title">Rules</text>
+  <text x="354" y="156" class="font-ui card-sub">Static AST dependency boundaries</text>
+  <line x1="354" y1="170" x2="606" y2="170" stroke="#e4ece9" stroke-width="1"/>
+
+  <circle cx="359" cy="190" r="2.5" fill="#087359"/>
+  <text x="369" y="194" class="font-ui card-item">Rust, Python, JS/TS &amp; Svelte adapters</text>
+  <circle cx="359" cy="212" r="2.5" fill="#087359"/>
+  <text x="369" y="216" class="font-ui card-item">Evaluated from committed .peekumi.json</text>
+
+  <!-- CARD 3: Secrets & bypasses -->
+  <g filter="url(#card-shadow)">
+    <rect x="640" y="64" width="288" height="170" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <path d="M 656 64.75 L 912 64.75" stroke="#087359" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="658" y="82" width="32" height="32" rx="9" fill="#fbe8e5"/>
+  <path d="M 674 89 L 682 92.2 L 682 98 C 682 103 678.5 106.2 674 108 C 669.5 106.2 666 103 666 98 L 666 92.2 Z" fill="none" stroke="#ac3326" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M 674 94.5 L 674 99.5" stroke="#ac3326" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="674" cy="102.8" r="1" fill="#ac3326"/>
+
+  <rect x="832" y="87" width="78" height="22" rx="11" fill="#edf5f2" stroke="#cfe2db" stroke-width="0.8"/>
+  <text x="871" y="101.5" text-anchor="middle" class="font-mono key-pill" fill="#087359">diff scan</text>
+
+  <text x="658" y="138" class="font-ui card-title">Secrets &amp; bypasses</text>
+  <text x="658" y="156" class="font-ui card-sub">Unified diff security &amp; escape scan</text>
+  <line x1="658" y1="170" x2="910" y2="170" stroke="#e4ece9" stroke-width="1"/>
+
+  <circle cx="663" cy="190" r="2.5" fill="#ac3326"/>
+  <text x="673" y="194" class="font-ui card-item">Leaked keys &amp; tokens (values redacted)</text>
+  <circle cx="663" cy="212" r="2.5" fill="#ac3326"/>
+  <text x="673" y="216" class="font-ui card-item">Flags dynamic import() &amp; eval() escapes</text>
+
+  <!-- ==================== ROW 2 ==================== -->
+
+  <!-- CARD 4: CRAP risk -->
+  <g filter="url(#card-shadow)">
+    <rect x="32" y="250" width="288" height="170" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <path d="M 48 250.75 L 304 250.75" stroke="#087359" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="50" y="268" width="32" height="32" rx="9" fill="#dcefe9"/>
+  <path d="M 58 290 A 8.5 8.5 0 1 1 74 290" fill="none" stroke="#087359" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M 66 286 L 71 281" fill="none" stroke="#087359" stroke-width="1.9" stroke-linecap="round"/>
+  <circle cx="66" cy="286" r="1.8" fill="#087359"/>
+
+  <rect x="228" y="273" width="74" height="22" rx="11" fill="#edf5f2" stroke="#cfe2db" stroke-width="0.8"/>
+  <text x="265" y="287.5" text-anchor="middle" class="font-mono key-pill" fill="#087359">coverage</text>
+
+  <text x="50" y="324" class="font-ui card-title">CRAP risk</text>
+  <text x="50" y="342" class="font-ui card-sub">Sandboxed LCOV + AST complexity</text>
+  <line x1="50" y1="356" x2="302" y2="356" stroke="#e4ece9" stroke-width="1"/>
+
+  <circle cx="55" cy="376" r="2.5" fill="#087359"/>
+  <text x="65" y="380" class="font-ui card-item">Flags risky functions (CRAP &gt; 30)</text>
+  <circle cx="55" cy="398" r="2.5" fill="#087359"/>
+  <text x="65" y="402" class="font-ui card-item">Python, JS/TS, Svelte &amp; Rust LCOV</text>
+
+  <!-- CARD 5: Agent reviews -->
+  <g filter="url(#card-shadow)">
+    <rect x="336" y="250" width="288" height="170" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <path d="M 352 250.75 L 608 250.75" stroke="#235382" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="354" y="268" width="32" height="32" rx="9" fill="#e6eef7"/>
+  <circle cx="368.5" cy="282.5" r="5.5" fill="none" stroke="#235382" stroke-width="1.9"/>
+  <path d="M 372.8 286.8 L 377.5 291.5" stroke="#235382" stroke-width="2" stroke-linecap="round"/>
+
+  <rect x="538" y="273" width="68" height="22" rx="11" fill="#edf3fa" stroke="#cedced" stroke-width="0.8"/>
+  <text x="572" y="287.5" text-anchor="middle" class="font-mono key-pill" fill="#235382">reviews</text>
+
+  <text x="354" y="324" class="font-ui card-title">Agent reviews</text>
+  <text x="354" y="342" class="font-ui card-sub">Path-scoped independent verifier</text>
+  <line x1="354" y1="356" x2="606" y2="356" stroke="#e4ece9" stroke-width="1"/>
+
+  <circle cx="359" cy="376" r="2.5" fill="#235382"/>
+  <text x="369" y="380" class="font-ui card-item">Server-locked graph_lookup &amp; rubric</text>
+  <circle cx="359" cy="398" r="2.5" fill="#235382"/>
+  <text x="369" y="402" class="font-ui card-item">Offline sandbox probes (probe: required)</text>
+
+  <!-- CARD 6: Blind spots -->
+  <g filter="url(#card-shadow)">
+    <rect x="640" y="250" width="288" height="170" rx="16" fill="url(#glass-card)" stroke="#d5dfdc" stroke-width="1"/>
+  </g>
+  <path d="M 656 250.75 L 912 250.75" stroke="#8f5400" stroke-width="3" stroke-linecap="round"/>
+
+  <rect x="658" y="268" width="32" height="32" rx="9" fill="#fbf0d9"/>
+  <path d="M 664.5 284 C 667 279.5 670.3 277.5 674 277.5 C 677.7 277.5 681 279.5 683.5 284 C 681 288.5 677.7 290.5 674 290.5 C 670.3 290.5 667 288.5 664.5 284 Z" fill="none" stroke="#8f5400" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="674" cy="284" r="2.5" fill="#8f5400"/>
+
+  <rect x="828" y="273" width="82" height="22" rx="11" fill="#fcf5e5" stroke="#ebd8b0" stroke-width="0.8"/>
+  <text x="869" y="287.5" text-anchor="middle" class="font-mono key-pill" fill="#8f5400">always on</text>
+
+  <text x="658" y="324" class="font-ui card-title">Blind spots</text>
+  <text x="658" y="342" class="font-ui card-sub">Explicitly surfaces what wasn&apos;t proved</text>
+  <line x1="658" y1="356" x2="910" y2="356" stroke="#e4ece9" stroke-width="1"/>
+
+  <circle cx="663" cy="376" r="2.5" fill="#8f5400"/>
+  <text x="673" y="380" class="font-ui card-item">Parser gaps (! DEGRADED) &amp; edges</text>
+  <circle cx="663" cy="398" r="2.5" fill="#8f5400"/>
+  <text x="673" y="402" class="font-ui card-item">Uncovered files &amp; edited tests / CI</text>
+</svg>

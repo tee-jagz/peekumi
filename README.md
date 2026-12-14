@@ -53,14 +53,7 @@ receipt: v3208ffa4107574
 
 ## Verification layers
 
-| Layer | What runs |
-| --- | --- |
-| **Checks** (`checks.items`, `newTests`) | Offline OS sandbox (Seatbelt / bubblewrap; no internet, no `.git`): tests, linters, fail→pass on new tests, offline browser/localhost E2E (`loopback: true`), custom scripts (`PEEKUMI_SIGNAL:`) |
-| **Rules** (`rules`) | Static AST dependency boundaries (Rust, Python, JS/TS/Svelte) evaluated from committed `.peekumi.json` |
-| **Secrets & bypasses** | Unified diff scan for leaked keys (values redacted) and dynamic `import`/`eval` |
-| **CRAP risk** (`coverage`) | Sandboxed LCOV + AST cyclomatic complexity (`> 30` flagged) across Python, JS/TS/Svelte, Rust |
-| **Agent reviews** (`reviews`) | Path-scoped independent verifier with server-locked `graph_lookup` and offline sandbox repro probes (`probe: true \| "required" \| false`; probabilistic) |
-| **Blind spots** | Parser gaps (`! DEGRADED`), diff-scoped unresolved edges, uncovered files, edited tests/CI/config |
+<p align="center"><img src="docs/diagrams/verification-layers.svg" width="900" alt="Six verification layers: Checks, Rules, Secrets & bypasses, CRAP risk (deterministic), Agent reviews (probabilistic), and Blind spots (visibility)"></p>
 
 ## Optional companion PWA
 
