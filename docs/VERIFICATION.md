@@ -27,6 +27,8 @@ Verifies committed or uncommitted edits in an offline OS sandbox without modifyi
 
 ## Receipts
 
+Receipts print compactly in terminals/agent replies (`peekumi hook`, `peekumi receipt`) and appear automatically in the optional companion PWA's **Receipts** tab (merged read-only from `<repo>/.peekumi/verify/runs`, with inline previews for captured E2E screenshots).
+
 **Pass (with offline browser E2E):**
 ```text
 PEEKUMI  ✓ PASS

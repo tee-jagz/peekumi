@@ -61,21 +61,21 @@
     <rect x="32" y="56" width="236" height="122" rx="16" fill="url(#glass-card)" stroke="#ffffff" stroke-width="1.5"/>
     <rect x="32.5" y="56.5" width="235" height="121" rx="15.5" fill="none" stroke="#d5dfdc" stroke-width="1"/>
   </g>
-  <rect x="50" y="72" width="108" height="22" rx="11" fill="#dcefe9"/>
-  <text x="104" y="87" text-anchor="middle" class="font-ui pill-text">No PWA needed</text>
-  <text x="50" y="120" class="font-ui title">Coding Agent</text>
-  <text x="50" y="140" class="font-ui sub">Antigravity · Claude · Cursor</text>
+  <rect x="50" y="72" width="136" height="22" rx="11" fill="#dcefe9"/>
+  <text x="118" y="87" text-anchor="middle" class="font-ui pill-text">Primary · CLI &amp; MCP</text>
+  <text x="50" y="120" class="font-ui title">Coding Agents</text>
+  <text x="50" y="140" class="font-ui sub">Antigravity · Claude · Codex</text>
   <text x="50" y="161" class="font-mono" font-size="11" fill="#087359">MCP · Stop hook · CLI</text>
 
   <g filter="url(#card-shadow)">
     <rect x="32" y="204" width="236" height="122" rx="16" fill="url(#glass-card)" stroke="#ffffff" stroke-width="1.5"/>
     <rect x="32.5" y="204.5" width="235" height="121" rx="15.5" fill="none" stroke="#d5dfdc" stroke-width="1"/>
   </g>
-  <rect x="50" y="220" width="120" height="22" rx="11" fill="#e6eef7"/>
-  <text x="110" y="235" text-anchor="middle" class="font-ui" font-size="11" font-weight="600" fill="#235382">Private Tailscale</text>
+  <rect x="50" y="220" width="136" height="22" rx="11" fill="#e6eef7"/>
+  <text x="118" y="235" text-anchor="middle" class="font-ui" font-size="11" font-weight="600" fill="#235382">Optional Companion</text>
   <text x="50" y="268" class="font-ui title">Phone &amp; Web Map</text>
-  <text x="50" y="288" class="font-ui sub">Diffs · Rules · Ask · Sessions</text>
-  <text x="50" y="309" class="font-mono" font-size="11" fill="#56635e">Read-only checkout</text>
+  <text x="50" y="288" class="font-ui sub">Map · Diffs · Receipts · Ask</text>
+  <text x="50" y="309" class="font-mono" font-size="11" fill="#56635e">Read-only · Private Tailscale</text>
 
   <g filter="url(#card-shadow)">
     <rect x="324" y="56" width="298" height="270" rx="18" fill="url(#glass-card)" stroke="#087359" stroke-opacity="0.32" stroke-width="1.5"/>
@@ -101,8 +101,8 @@
 
   <rect x="342" y="270" width="262" height="44" rx="10" fill="#f4f8f7" stroke="#dfe7e4" stroke-width="1"/>
   <circle cx="360" cy="292" r="5" fill="#56635e"/>
-  <text x="374" y="289" class="font-ui row-title">Scoped semantic reviews</text>
-  <text x="374" y="305" class="font-ui row-sub">Optional rubric gate on matching paths</text>
+  <text x="374" y="289" class="font-ui row-title">Scoped agent reviews</text>
+  <text x="374" y="305" class="font-ui row-sub">Independent rubric + sandbox probes</text>
 
   <g filter="url(#dark-shadow)">
     <rect x="676" y="56" width="252" height="270" rx="18" fill="#101a18" stroke="#253632" stroke-width="1.2"/>

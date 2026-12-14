@@ -1,6 +1,6 @@
 # Peekumi
 
-Mobile-first Git repository map with coloured comparisons, static relationships, dependency rules, contextual Ask, isolated agent runs/sessions, and sandboxed verification.
+Offline-sandboxed verification harness (CLI + MCP) for AI coding agents—deterministic checks, fail-to-pass `newTests`, offline `loopback` browser/localhost E2E, static dependency rules, diff secret scanning, CRAP risk, and independent sandbox-probed agent reviews—with an optional read-only companion PWA (SVG map, diffs, unified receipts, lightweight Ask).
 
 ## Visual & UI conventions
 - Follow the component library and tokens in `frontend/ui.js`, `frontend/ui.css`, and `docs/design/` (`docs/context/repo-strata-context.zip` is historical reference only).

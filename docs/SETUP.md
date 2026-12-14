@@ -2,31 +2,28 @@
 
 ![Peekumi setup paths](diagrams/setup-paths.svg)
 
-> [!NOTE]
-> One server can inspect multiple local repos. Connected browsers get **owner** or **read-only** access across all registered repos (per-repo device permissions are not supported yet).
-
-## Agent and editor integrations
-
-`install.sh`, `peekumi upgrade`, and `peekumi setup-agent` wire local agent tools automatically (set `PEEKUMI_SKIP_AGENT_SETUP=1` to skip).
-
-| Host | Wired automatically | Per-repo step |
-| --- | --- | --- |
-| **Antigravity** | `~/.agents/skills/peekumi/` + `"peekumi"` in `~/.gemini/config/mcp_config.json` (if `~/.gemini/config` exists) | Ask your agent to set up Peekumi, or `peekumi init` |
-| **Claude Code** | `~/.claude/skills/peekumi/` | `peekumi init --hook` (adds Stop hook in `.claude/settings.json`) |
-| **Cursor** | `~/.agents/skills/peekumi/` | `peekumi init --cursor` (adds `.cursor/rules/peekumi.mdc`) |
-| **Codex / others** | `~/.agents/skills/peekumi/` | `peekumi init` (`peekumi mcp` for MCP hosts) |
-| **PWA setup by agent** | Give your agent `skills/peekumi-setup/SKILL.md` | “Set up Peekumi for these local repos and make it accessible from my phone.” |
-
 ## Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tee-jagz/peekumi/main/install.sh | sh
 ```
 
-Verifies the archive **SHA-256**, installs to `~/.local/lib/peekumi`, and symlinks `~/.local/bin/peekumi`. Bundles include Node, TypeScript, and parser helpers.
+Verifies the archive **SHA-256**, installs to `~/.local/lib/peekumi`, symlinks `~/.local/bin/peekumi`, and wires global agent skills + Antigravity MCP automatically (set `PEEKUMI_SKIP_AGENT_SETUP=1` to skip `$HOME` wiring). Bundles include Node, TypeScript, and parser helpers.
 
 - **Required:** `git`
 - **Optional:** Python 3.9+ (enables Python AST parsing; otherwise Python files remain file-level entries)
+
+## Agent and editor integrations (primary)
+
+`install.sh`, `peekumi upgrade`, and `peekumi setup-agent` wire global agent discovery automatically; run `peekumi init` once per repository to generate a batteries-included `.peekumi.json`.
+
+| Host | Wired automatically | Per-repo step |
+| --- | --- | --- |
+| **Antigravity** | `~/.agents/skills/peekumi/` + `"peekumi"` in `~/.gemini/config/mcp_config.json` (if `~/.gemini/config` exists) | Ask your agent to set up Peekumi, or `peekumi init` |
+| **Claude Code** | `~/.claude/skills/peekumi/` | `peekumi init --hook` (adds Stop hook in `.claude/settings.json`) |
+| **Codex** | `~/.agents/skills/peekumi/` | `peekumi init` (uses `peekumi hook` / `peekumi mcp`) |
+| **Cursor** | `~/.agents/skills/peekumi/` | `peekumi init --cursor` (adds `.cursor/rules/peekumi.mdc`) |
+| **Optional companion PWA** | Give your agent `skills/peekumi-setup/SKILL.md` | “Set up Peekumi's companion PWA for these local repos on my phone.” |
 
 ### Platforms
 
@@ -70,7 +67,10 @@ npm ci && npm run build:rust && node scripts/manage.mjs install
 
 Run `node scripts/package.mjs` to build a release tarball and `.sha256`.
 
-## Local service
+## Optional companion PWA (local service)
+
+> [!NOTE]
+> One server can inspect multiple local repos and reads CLI/MCP receipts directly from each repo's `.peekumi/` folder. Connected browsers get **owner** or **read-only** access across all registered repos (per-repo device permissions are not supported yet).
 
 Run `peekumi` inside a Git repo for interactive setup, or run commands directly:
 
